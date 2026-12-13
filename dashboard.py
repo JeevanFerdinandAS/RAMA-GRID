@@ -826,7 +826,18 @@ if page == 'Live Monitoring':
 
     section("📡 LIVE DATA CONNECTION")
 
-    st.success("🟢 LIVE DATA CONNECTION: ONLINE")
+    st.markdown("""
+<div style="
+    background-color: #163b2b;
+    border: 1px solid #28a745;
+    border-radius: 10px;
+    padding: 15px;
+    color: #ffffff;
+    font-weight: bold;
+">
+    🟢 LIVE DATA CONNECTION: ONLINE
+</div>
+""", unsafe_allow_html=True)
     st.write("RAMA GRID monitoring system is active.")
     st.write("Connection Status: ONLINE")
 
