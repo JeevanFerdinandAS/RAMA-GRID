@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/live_readings.csv
+data/live_readings_backup.csv
