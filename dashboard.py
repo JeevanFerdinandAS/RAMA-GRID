@@ -1,1696 +1,576 @@
+"""
+RamaGrid - Energy Meter Anomaly Dashboard
+-----------------------------------------
+Run:      streamlit run dashboard.py
+Install:  pip install streamlit pandas numpy scikit-learn altair streamlit-autorefresh
+
+Data sources (pick in the sidebar):
+  * Simulated meters - built-in generator, new readings arrive on every refresh
+  * CSV file         - re-read from disk on EVERY refresh (no caching).
+                       Columns: timestamp, meter_id, voltage, current[, power_kw]
+"""
+
+import html as _html
 import os
-import html
+import random
+import time
+from urllib.parse import quote
+
+import altair as alt
 import numpy as np
 import pandas as pd
-import plotly.express as px
 import streamlit as st
-
 from sklearn.ensemble import IsolationForest
-from sklearn.linear_model import LinearRegression
-
-px.defaults.color_discrete_sequence = ["#FFB547", "#8B5CF6", "#34D399", "#FB7185", "#60A5FA", "#F97316"]
-
-st.set_page_config(
-    page_title="RAMA GRID | Smart Electricity Monitoring",
-    page_icon="⚡",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-DATA_FILE = os.path.join(DATA_DIR, "electricity_readings.csv")
-LIVE_FILE = os.path.join(DATA_DIR, "live_readings.csv")
-
-REQUIRED_COLUMNS = [
-    "meter_id", "timestamp", "energy_kwh", "voltage_v", "current_a"
-]
-
-# ---------------- MODERN THEME ----------------
-
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-:root{
-  --bg:#09080F; --surface:#131019; --surface-2:#1C1728; --line:rgba(190,170,230,.14);
-  --text:#F4EFFC; --muted:#A99FC0; --accent:#FFB547; --accent-2:#8B5CF6;
-  --red:#F87171; --amber:#FBBF24; --green:#34D399; --violet:#A78BFA; --blue:#60A5FA;
-}
-html, body, .stApp { font-family:'Inter',system-ui,sans-serif; }
-.stApp { background:
-  radial-gradient(900px 420px at 88% -8%, rgba(139,92,246,.16), transparent 60%),
-  radial-gradient(700px 380px at 10% 0%, rgba(255,181,71,.10), transparent 60%),
-  var(--bg); color:var(--text); }
-header[data-testid="stHeader"] { background:transparent; }
-.block-container { position:relative; z-index:1; }
-.block-container { padding-top:2.2rem; max-width:1400px; }
-h1,h2,h3,h4 { font-family:'Inter',sans-serif !important; color:var(--text) !important; letter-spacing:-.01em; }
-
-/* ---------- LEFT NAVIGATION ---------- */
-[data-testid="stSidebar"] { background:linear-gradient(180deg,#110D1B 0%,#0A0811 100%); border-right:1px solid var(--line); }
-[data-testid="stSidebar"] > div:first-child { padding-top:1rem; }
-[data-testid="stSidebar"] h3 { font-size:11px !important; font-weight:700; letter-spacing:.12em; color:var(--muted) !important; text-transform:uppercase; margin:6px 0 8px; }
-[data-testid="stSidebar"] label p, [data-testid="stSidebar"] .stMarkdown p, [data-testid="stSidebar"] .stCaption { color:#DDD6EE; }
-[data-testid="stSidebar"] [role="radiogroup"] { gap:2px; }
-[data-testid="stSidebar"] [role="radiogroup"] label { padding:10px 12px; border-radius:10px; border:1px solid transparent; transition:background .15s, border-color .15s; width:100%; cursor:pointer; }
-[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child { display:none; }
-[data-testid="stSidebar"] [role="radiogroup"] label p { font-size:14px; font-weight:500; color:#C8BFDC; }
-[data-testid="stSidebar"] [role="radiogroup"] label:hover { background:rgba(190,170,230,.08); }
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) { background:linear-gradient(90deg,rgba(255,181,71,.16),rgba(139,92,246,.10)); border-color:rgba(255,181,71,.35); box-shadow:inset 3px 0 0 var(--accent); }
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p { color:#FFFFFF; font-weight:600; }
-.brand { display:flex; align-items:center; gap:10px; padding:4px 4px 14px; }
-.brand-mark { width:36px; height:36px; border-radius:10px; display:grid; place-items:center; font-size:19px; background:linear-gradient(135deg,var(--accent),var(--accent-2)); box-shadow:0 6px 18px rgba(255,181,71,.25); }
-.brand-name { font-weight:800; font-size:17px; letter-spacing:.02em; color:#fff; line-height:1.1; }
-.brand-sub { font-size:11px; color:var(--muted); margin-top:2px; }
-
-/* ---------- SIDEBAR INPUTS: lighter inner fill so values are always visible ---------- */
-[data-testid="stSidebar"] [data-testid="stNumberInput"] * { background:transparent !important; box-shadow:none !important; }
-[data-testid="stSidebar"] [data-testid="stNumberInputContainer"],
-[data-testid="stSidebar"] [data-baseweb="select"] > div { background:#2A2240 !important; border:1px solid rgba(255,181,71,.45) !important; border-radius:10px !important; }
-[data-testid="stSidebar"] [data-testid="stNumberInputContainer"]:focus-within { border-color:#FFB547 !important; box-shadow:0 0 0 3px rgba(255,181,71,.22) !important; }
-[data-testid="stSidebar"] [data-testid="stNumberInput"] input { color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; caret-color:#FFB547; font-weight:700 !important; font-size:15px !important; opacity:1 !important; }
-[data-testid="stSidebar"] [data-testid="stNumberInputContainer"] button { color:#FFB547 !important; border:none !important; }
-[data-testid="stSidebar"] [data-baseweb="select"] * { color:#FFFFFF !important; }
-[data-testid="stSidebar"] [data-testid="stSliderThumbValue"] { color:var(--accent) !important; font-weight:700; }
-[data-testid="stSidebar"] [data-testid="stTickBarMin"], [data-testid="stSidebar"] [data-testid="stTickBarMax"] { color:var(--muted) !important; }
-[data-testid="stSidebar"] [data-testid="stExpander"] { background:rgba(19,32,56,.55); border:1px solid var(--line); border-radius:12px; }
-[data-testid="stSidebar"] [data-testid="stExpander"] summary { padding:10px 12px; }
-[data-testid="stSidebar"] [data-testid="stExpander"] summary p { color:#fff; font-weight:600; }
-[data-testid="stSidebar"] hr { margin:14px 0; }
-
-/* ---------- MAIN ---------- */
-hr { border-color:var(--line); }
-.section-title { font-size:15px; font-weight:700; color:var(--text); letter-spacing:.01em; margin:30px 0 14px; display:flex; align-items:center; gap:10px; }
-.section-title::after { content:""; flex:1; height:1px; background:linear-gradient(90deg,var(--line),transparent); }
-div[data-testid="stMetric"] { background:linear-gradient(160deg,var(--surface-2),var(--surface)); border:1px solid var(--line); border-top:2px solid var(--accent); border-radius:14px; padding:16px 18px; box-shadow:0 10px 28px rgba(0,0,0,.25); }
-div[data-testid="stMetric"] label, div[data-testid="stMetric"] label p { color:var(--muted) !important; font-size:12px !important; font-weight:600; }
-div[data-testid="stMetric"] [data-testid="stMetricValue"] { color:#fff !important; font-weight:700; font-variant-numeric:tabular-nums; }
-.stButton button,.stDownloadButton button { background:linear-gradient(110deg,#FFB547,#FF7A45); color:#1A0E00; border:0; border-radius:10px; font-weight:600; padding:.55rem 1rem; }
-.stButton button:hover,.stDownloadButton button:hover { filter:brightness(1.08); color:#1A0E00; box-shadow:0 8px 22px rgba(255,181,71,.25); }
-[data-testid="stExpander"] { border:1px solid var(--line); border-radius:12px; background:rgba(19,16,25,.65); }
-[data-testid="stPlotlyChart"] { background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:8px; }
-[data-testid="stAlert"] { border-radius:12px; border:1px solid var(--line); }
-
-/* ---------- ALERT TOAST ---------- */
-[data-testid="stToast"], div[data-baseweb="toast"] { background:#1C1629 !important; border:1px solid rgba(248,113,113,.45) !important; border-radius:12px !important; box-shadow:0 14px 34px rgba(0,0,0,.45) !important; }
-[data-testid="stToast"] *, div[data-baseweb="toast"] * { color:#F1F5FB !important; }
-
-/* ---------- TOP BAR ---------- */
-.topbar { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; padding:20px 24px; margin-bottom:6px; border:1px solid var(--line); border-radius:16px; background:linear-gradient(120deg,rgba(255,181,71,.10),rgba(139,92,246,.10) 60%,rgba(19,16,25,.65)); }
-.topbar h1 { font-size:26px !important; font-weight:800; margin:0 !important; padding:0 !important; }
-.topbar p { color:var(--muted); font-size:13px; margin:4px 0 0; }
-.live-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border-radius:999px; font-size:12px; font-weight:600; color:#A7F3D0; background:rgba(52,211,153,.12); border:1px solid rgba(52,211,153,.35); }
-.live-dot { width:8px; height:8px; border-radius:50%; background:var(--green); box-shadow:0 0 0 0 rgba(52,211,153,.6); animation:pulse 1.8s infinite; }
-@keyframes pulse { 70%{box-shadow:0 0 0 8px rgba(52,211,153,0);} 100%{box-shadow:0 0 0 0 rgba(52,211,153,0);} }
-.crumb { color:var(--muted); font-size:12px; font-weight:500; margin:10px 2px 0; }
-.crumb b { color:var(--accent); font-weight:600; }
-
-/* ---------- DATA TABLE ---------- */
-.rg-wrap { border:1px solid var(--line); border-radius:14px; overflow:auto; background:var(--surface); max-height:460px; box-shadow:0 10px 28px rgba(0,0,0,.25); }
-table.rg { width:100%; border-collapse:collapse; font-size:13px; color:var(--text); font-variant-numeric:tabular-nums; }
-table.rg thead th { position:sticky; top:0; z-index:1; background:#241C38; color:var(--muted); text-align:left; font-weight:600; font-size:12px; padding:12px 16px; border-bottom:1px solid var(--line); white-space:nowrap; }
-table.rg td { padding:11px 16px; border-bottom:1px solid rgba(190,170,230,.08); white-space:nowrap; }
-table.rg td.num, table.rg th.num { text-align:right; }
-table.rg td.wrap { white-space:normal; min-width:220px; color:#DDD6EE; }
-table.rg tbody tr:nth-child(even) { background:rgba(190,170,230,.03); }
-table.rg tbody tr:hover { background:rgba(255,181,71,.07); }
-.badge { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; font-size:11.5px; font-weight:700; letter-spacing:.02em; border:1px solid transparent; }
-.badge::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
-.b-red{color:var(--red);background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.35);}
-.b-amber{color:var(--amber);background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.35);}
-.b-green{color:var(--green);background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.35);}
-.b-violet{color:var(--violet);background:rgba(167,139,250,.12);border-color:rgba(167,139,250,.35);}
-.b-blue{color:var(--blue);background:rgba(96,165,250,.12);border-color:rgba(96,165,250,.35);}
-.b-muted{color:var(--muted);background:rgba(190,170,230,.08);border-color:rgba(190,170,230,.2);}
-.rg-note { color:var(--muted); font-size:12px; margin:8px 2px 0; }
-</style>
-""", unsafe_allow_html=True)
-
-
-import random
-import urllib.parse
-from functools import lru_cache
-
-_FLOW = ('<style>@keyframes f{to{stroke-dashoffset:-80}}'
-         '.flow{stroke-dasharray:8 16;animation:f 4s linear infinite}</style>')
-_AMB, _VIO = "#FFB547", "#8B5CF6"
-
-
-def _wrap(body, w=1600, h=1000):
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" '
-            f'preserveAspectRatio="xMidYMid slice">{_FLOW}{body}</svg>')
-
-
-def _node(rnd, x, y):
-    c = rnd.choice([_AMB, _AMB, _VIO])
-    r = rnd.choice([2.5, 3, 3.5, 5])
-    ring = (f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{r*3:.0f}" fill="none" stroke="{c}" '
-            f'stroke-opacity=".35"/>' if rnd.random() < .18 else "")
-    return f'{ring}<circle cx="{x:.0f}" cy="{y:.0f}" r="{r}" fill="{c}" fill-opacity=".9"/>'
-
-
-def _svg_network(seed, n=95, link=230):
-    rnd = random.Random(seed)
-    pts = [(rnd.uniform(0, 1600), rnd.uniform(0, 1000)) for _ in range(n)]
-    out = []
-    for i, (x1, y1) in enumerate(pts):
-        for x2, y2 in pts[i + 1:]:
-            d = ((x1 - x2) ** 2 + (y1 - y2) ** 2) ** .5
-            if d < link:
-                cls = ' class="flow"' if rnd.random() < .12 else ""
-                out.append(f'<line{cls} x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" '
-                           f'stroke="{_AMB}" stroke-opacity="{.65 * (1 - d / link):.2f}" stroke-width="1.2"/>')
-    out += [_node(rnd, x, y) for x, y in pts]
-    return _wrap("".join(out))
-
-
-def _svg_circuit(seed, traces=34):
-    rnd = random.Random(seed)
-    out = []
-    for _ in range(traces):
-        x, y = rnd.randrange(0, 32) * 50, rnd.randrange(0, 20) * 50
-        d, horiz = f"M{x} {y}", rnd.random() < .5
-        for _ in range(rnd.randint(3, 6)):
-            step = rnd.choice([-1, 1]) * rnd.randrange(2, 7) * 50
-            if horiz:
-                x += step
-                d += f" H{x}"
-            else:
-                y += step
-                d += f" V{y}"
-            horiz = not horiz
-        c = rnd.choice([_AMB, _AMB, _VIO])
-        cls = ' class="flow"' if rnd.random() < .3 else ""
-        out.append(f'<path{cls} d="{d}" fill="none" stroke="{c}" stroke-opacity=".5" '
-                   f'stroke-width="1.6" stroke-linejoin="round"/>')
-        out.append(f'<circle cx="{x}" cy="{y}" r="6" fill="#09080F" stroke="{c}" stroke-width="1.6"/>')
-        out.append(f'<circle cx="{x}" cy="{y}" r="2" fill="{c}"/>')
-    for _ in range(14):  # chip footprints
-        cx, cy = rnd.randrange(2, 30) * 50, rnd.randrange(2, 18) * 50
-        out.append(f'<rect x="{cx}" y="{cy}" width="70" height="46" rx="4" fill="none" '
-                   f'stroke="{_VIO}" stroke-opacity=".4"/>')
-    return _wrap("".join(out))
-
-
-def _svg_layers(seed):
-    rnd = random.Random(seed)
-    sizes, out, cols = [5, 9, 11, 9, 6], [], []
-    for k, n in enumerate(sizes):
-        x = 160 + k * 320
-        cols.append([(x + rnd.uniform(-12, 12), 100 + (j + .5) * (800 / n)) for j in range(n)])
-    for a, b in zip(cols, cols[1:]):
-        for x1, y1 in a:
-            for x2, y2 in b:
-                if rnd.random() < .55:
-                    cls = ' class="flow"' if rnd.random() < .08 else ""
-                    out.append(f'<line{cls} x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" '
-                               f'stroke="{_VIO}" stroke-opacity=".32" stroke-width="1"/>')
-    for col in cols:
-        out += [_node(rnd, x, y) for x, y in col]
-    return _wrap("".join(out))
-
-
-def _svg_mesh(seed, cols=17, rows=11):
-    rnd = random.Random(seed)
-    gx, gy = 1600 / (cols - 1), 1000 / (rows - 1)
-    g = [[(c * gx + rnd.uniform(-28, 28), r * gy + rnd.uniform(-28, 28)) for c in range(cols)]
-         for r in range(rows)]
-    out = []
-    for r in range(rows):
-        for c in range(cols):
-            x1, y1 = g[r][c]
-            for dr, dc in ((0, 1), (1, 0), (1, 1)):
-                if r + dr < rows and c + dc < cols and rnd.random() < .8:
-                    x2, y2 = g[r + dr][c + dc]
-                    col = _VIO if dr and dc else _AMB
-                    cls = ' class="flow"' if rnd.random() < .06 else ""
-                    out.append(f'<line{cls} x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" '
-                               f'stroke="{col}" stroke-opacity=".34" stroke-width="1"/>')
-            if rnd.random() < .22:
-                out.append(_node(rnd, x1, y1))
-    return _wrap("".join(out))
-
-
-PAGE_BG = {
-    "Overview": (_svg_network, 11),
-    "Live Monitoring": (_svg_circuit, 21),
-    "Anomaly Detection": (_svg_circuit, 33),
-    "AI / ML Analysis": (_svg_layers, 5),
-    "Meter Health": (_svg_mesh, 8),
-    "Analytics & Forecast": (_svg_mesh, 17),
-    "Reports & Downloads": (_svg_network, 42),
-}
-
-
-@lru_cache(maxsize=16)
-def _bg_css(page_name):
-    builder, seed = PAGE_BG.get(page_name, (_svg_network, 1))
-    svg = builder(seed).replace('"', "'")
-    uri = "data:image/svg+xml;utf8," + urllib.parse.quote(svg, safe=" =:/.,'-()")
-    return (
-        '<style>.stApp::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;'
-        f'background:url("{uri}") center/cover no-repeat;opacity:.62;'
-        '-webkit-mask-image:radial-gradient(ellipse 90% 80% at 65% 30%,#000 25%,rgba(0,0,0,.4) 80%);'
-        'mask-image:radial-gradient(ellipse 90% 80% at 65% 30%,#000 25%,rgba(0,0,0,.4) 80%);}</style>'
-    )
-
-
-def apply_page_background(page_name):
-    st.markdown(_bg_css(page_name), unsafe_allow_html=True)
-
-
-def section(title):
-    st.markdown(
-        f'<div class="section-title">{title}</div>',
-        unsafe_allow_html=True
-    )
-
-
-BADGE_COLUMNS = {
-    "severity", "status", "combined_status", "ml_anomaly",
-    "risk_level", "risk", "health_status", "health", "type"
-}
-LONG_TEXT_COLUMNS = {"anomaly_reason", "reason", "explanation", "diagnosis", "recommendation"}
-MAX_TABLE_ROWS = 200
-
-
-def _badge_class(text):
-    t = str(text).upper()
-    if "RULE + ML" in t or "CRITICAL" in t or "ABNORMAL" in t:
-        return "b-red"
-    if "HIGH" in t or "RULE" in t or "WARNING" in t or "WATCH" in t:
-        return "b-amber"
-    if "ML" in t:
-        return "b-violet"
-    if "MEDIUM" in t:
-        return "b-blue"
-    if "NORMAL" in t or "HEALTHY" in t or "LOW" in t or "GOOD" in t:
-        return "b-green"
-    return "b-muted"
-
-
-def _cell(column, value):
-    name = str(column).lower()
-    if isinstance(value, (bool, np.bool_)):
-        if name == "ml_anomaly":
-            return ('<span class="badge b-violet">ML FLAGGED</span>' if value
-                    else '<span class="badge b-muted">CLEAR</span>')
-        return ('<span class="badge b-red">YES</span>' if value
-                else '<span class="badge b-muted">NO</span>')
-    if pd.isna(value):
-        return '<span style="color:#6F6585">-</span>'
-    if name in BADGE_COLUMNS:
-        return f'<span class="badge {_badge_class(value)}">{html.escape(str(value))}</span>'
-    if isinstance(value, (float, np.floating)):
-        return f"{value:,.2f}" if abs(value) < 1000 else f"{value:,.1f}"
-    if isinstance(value, (pd.Timestamp,)):
-        return value.strftime("%Y-%m-%d %H:%M:%S")
-    return html.escape(str(value))
-
-
-def show_table(data, title=None):
-    """Theme-matched table renderer (HTML) with status badges."""
-    if title:
-        section(title)
-
-    if data is None or data.empty:
-        st.info("No records available.")
-        return
-
-    total = len(data)
-    view = data.head(MAX_TABLE_ROWS)
-
-    head = "".join(
-        f'<th class="{"num" if pd.api.types.is_numeric_dtype(view[c]) and not pd.api.types.is_bool_dtype(view[c]) else ""}">'
-        f'{html.escape(str(c))}</th>'
-        for c in view.columns
-    )
-
-    rows = []
-    for rec in view.itertuples(index=False):
-        tds = []
-        for col, val in zip(view.columns, rec):
-            is_num = (
-                pd.api.types.is_numeric_dtype(view[col])
-                and not pd.api.types.is_bool_dtype(view[col])
-                and str(col).lower() not in BADGE_COLUMNS
-            )
-            cls = "num" if is_num else ("wrap" if str(col).lower() in LONG_TEXT_COLUMNS else "")
-            tds.append(f'<td class="{cls}">{_cell(col, val)}</td>')
-        rows.append("<tr>" + "".join(tds) + "</tr>")
-
-    st.markdown(
-        f'<div class="rg-wrap"><table class="rg"><thead><tr>{head}</tr></thead>'
-        f'<tbody>{"".join(rows)}</tbody></table></div>',
-        unsafe_allow_html=True
-    )
-    if total > MAX_TABLE_ROWS:
-        st.markdown(
-            f'<div class="rg-note">Showing the first {MAX_TABLE_ROWS:,} of {total:,} rows. '
-            f'Use Reports & Downloads for the full data.</div>',
-            unsafe_allow_html=True
-        )
-
-
-# ---------------- HEADER ----------------
-
-st.markdown("""
-<div class="topbar">
-  <div>
-    <h1>RAMA GRID</h1>
-    <p>Intelligent electricity monitoring: live telemetry, AI anomaly detection and grid insights</p>
-  </div>
-  <div class="live-pill"><span class="live-dot"></span>Live &middot; refreshes every 10 s</div>
-</div>
-""", unsafe_allow_html=True)
-
-# ---------------- AUTO REFRESH ----------------
 
 try:
     from streamlit_autorefresh import st_autorefresh
-    st_autorefresh(interval=10000, key="rama_grid_refresh")
-except ImportError:
-    st.warning("Install streamlit-autorefresh for automatic refresh.")
 
+    HAS_AUTOREFRESH = True
+except ImportError:  # falls back to sleep + rerun at the end of the script
+    HAS_AUTOREFRESH = False
 
-# ---------------- SIDEBAR: LEFT NAVIGATION ----------------
+st.set_page_config(
+    page_title="RamaGrid",
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-NAV_ICONS = {
-    "Overview": "🏠",
-    "Live Monitoring": "📡",
-    "Anomaly Detection": "🚨",
-    "AI / ML Analysis": "🧠",
-    "Meter Health": "🩺",
-    "Analytics & Forecast": "📈",
-    "Reports & Downloads": "📥",
+# ----------------------------------------------------------------------------
+# Constants
+# ----------------------------------------------------------------------------
+COLUMNS = ["timestamp", "meter_id", "voltage", "current", "power_kw"]
+FEATURES = ["voltage", "current", "power_kw"]
+METERS = [f"MTR-{101 + i}" for i in range(6)]
+BASE_CURRENT = {"MTR-101": 12, "MTR-102": 18, "MTR-103": 9,
+                "MTR-104": 24, "MTR-105": 15, "MTR-106": 20}
+MAX_ROWS = 3000
+PALETTE = ["#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#60a5fa", "#fb7185",
+           "#2dd4bf", "#fb923c"]
+
+PAGES = {
+    "Overview": {
+        "icon": "🏠", "bg1": "#0b0618", "bg2": "#1b0b36",
+        "accent": "#a78bfa", "accent2": "#f472b6",
+        "glow1": "rgba(139,92,246,.30)", "glow2": "rgba(236,72,153,.20)",
+        "sub": "Fleet-wide health of every connected energy meter.",
+    },
+    "Live Readings": {
+        "icon": "📈", "bg1": "#04110d", "bg2": "#0a2a20",
+        "accent": "#34d399", "accent2": "#a3e635",
+        "glow1": "rgba(16,185,129,.28)", "glow2": "rgba(132,204,22,.16)",
+        "sub": "Voltage, current and power streaming in from each meter.",
+    },
+    "Anomaly Detection": {
+        "icon": "🚨", "bg1": "#150509", "bg2": "#2e0b17",
+        "accent": "#fb7185", "accent2": "#fbbf24",
+        "glow1": "rgba(244,63,94,.28)", "glow2": "rgba(245,158,11,.18)",
+        "sub": "Isolation Forest outliers plus your hard threshold limits.",
+    },
+    "Data & Setup": {
+        "icon": "⚙️", "bg1": "#120a03", "bg2": "#2a1707",
+        "accent": "#fbbf24", "accent2": "#fb923c",
+        "glow1": "rgba(245,158,11,.26)", "glow2": "rgba(234,88,12,.18)",
+        "sub": "Where the readings come from and how to connect your own.",
+    },
 }
 
-st.sidebar.markdown(
-    """
-<div class="brand">
-  <div class="brand-mark">⚡</div>
-  <div><div class="brand-name">RAMA GRID</div><div class="brand-sub">Grid control interface</div></div>
-</div>
-""",
-    unsafe_allow_html=True
-)
-st.sidebar.markdown("### Navigation")
-page = st.sidebar.radio(
-    "Open module",
-    list(NAV_ICONS.keys()),
-    format_func=lambda name: f"{NAV_ICONS[name]}\u2002{name}",
-    label_visibility="collapsed"
-)
-apply_page_background(page)
-st.markdown(
-    f"<div class='crumb'>Dashboard &nbsp;/&nbsp; <b>{page}</b></div>",
-    unsafe_allow_html=True
-)
-st.sidebar.divider()
 
-with st.sidebar.expander("⚙️  Detection settings", expanded=True):
-    st.caption("Adjust monitoring thresholds")
-    voltage_min = st.number_input(
-        "Minimum voltage (V)", value=200.0, step=1.0
+# ----------------------------------------------------------------------------
+# Small helpers
+# ----------------------------------------------------------------------------
+def md(s: str) -> None:
+    """Render HTML. Lines are stripped and joined so markdown never turns
+    indented HTML into a code block."""
+    st.markdown("".join(line.strip() for line in s.splitlines()),
+                unsafe_allow_html=True)
+
+
+def rgba(hex_color: str, alpha: float) -> str:
+    h = hex_color.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def do_rerun() -> None:
+    if hasattr(st, "rerun"):
+        st.rerun()
+    else:  # very old Streamlit
+        st.experimental_rerun()
+
+
+def fmt(v) -> str:
+    if isinstance(v, pd.Timestamp):
+        return v.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(v, (float, np.floating)):
+        return "—" if np.isnan(v) else f"{v:,.2f}"
+    return str(v)
+
+
+def net_svg(color: str, seed: int) -> str:
+    """Background of glowing nodes joined by lines (machine-connection look)."""
+    rnd = random.Random(seed)
+    w, h = 1400, 900
+    pts = [(rnd.randint(30, w - 30), rnd.randint(30, h - 30)) for _ in range(42)]
+    lines, dots = [], []
+    for x, y in pts:
+        near = sorted(range(len(pts)),
+                      key=lambda j: (pts[j][0] - x) ** 2 + (pts[j][1] - y) ** 2)[1:3]
+        for j in near:
+            x2, y2 = pts[j]
+            lines.append(f'<line x1="{x}" y1="{y}" x2="{x2}" y2="{y2}"/>')
+        dots.append(f'<circle cx="{x}" cy="{y}" r="3.2"/>')
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+        f'viewBox="0 0 {w} {h}">'
+        f'<g stroke="{color}" stroke-opacity="0.16" stroke-width="1">{"".join(lines)}</g>'
+        f'<g fill="{color}" fill-opacity="0.5">{"".join(dots)}</g></svg>'
     )
-    voltage_max = st.number_input(
-        "Maximum voltage (V)", value=250.0, step=1.0
+    return "data:image/svg+xml;utf8," + quote(svg)
+
+
+# ----------------------------------------------------------------------------
+# Data layer  (this is what makes the readings update)
+# ----------------------------------------------------------------------------
+def simulate_readings(ts: pd.Timestamp, anomaly_rate: float = 0.04) -> pd.DataFrame:
+    rows = []
+    for m in METERS:
+        v = np.random.normal(230, 2.5)
+        i = max(0.5, np.random.normal(BASE_CURRENT[m], 1.2))
+        if np.random.rand() < anomaly_rate:
+            kind = np.random.choice(["spike", "sag", "surge"])
+            if kind == "spike":
+                v += np.random.uniform(25, 40)
+            elif kind == "sag":
+                v -= np.random.uniform(30, 50)
+            else:
+                i *= np.random.uniform(1.8, 2.6)
+        pf = np.random.uniform(0.92, 0.99)
+        rows.append({"timestamp": ts, "meter_id": m, "voltage": round(v, 2),
+                     "current": round(i, 2), "power_kw": round(v * i * pf / 1000, 3)})
+    return pd.DataFrame(rows, columns=COLUMNS)
+
+
+def seed_history(interval: int, ticks: int = 40) -> pd.DataFrame:
+    now = pd.Timestamp.now().floor("s")
+    frames = [simulate_readings(now - pd.Timedelta(seconds=(ticks - k) * interval))
+              for k in range(ticks)]
+    return pd.concat(frames, ignore_index=True)
+
+
+def load_csv(path: str) -> pd.DataFrame:
+    """Always re-reads the file from disk - never cached."""
+    df = pd.read_csv(path)
+    df.columns = [c.strip().lower() for c in df.columns]
+    missing = [c for c in ("timestamp", "meter_id", "voltage", "current")
+               if c not in df.columns]
+    if missing:
+        raise ValueError(f"CSV is missing column(s): {', '.join(missing)}")
+    if "power_kw" not in df.columns:
+        df["power_kw"] = df["voltage"] * df["current"] / 1000
+    df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+    if df["timestamp"].dt.tz is not None:
+        df["timestamp"] = df["timestamp"].dt.tz_localize(None)
+    df = df.dropna(subset=["timestamp"]).sort_values("timestamp")
+    for c in ("voltage", "current", "power_kw"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df.dropna(subset=FEATURES)
+    return df[COLUMNS].tail(MAX_ROWS).reset_index(drop=True)
+
+
+def init_state() -> None:
+    ss = st.session_state
+    ss.setdefault("data", pd.DataFrame(columns=COLUMNS))
+    ss.setdefault("last_fetch", 0.0)
+    ss.setdefault("active_source", None)
+
+
+def update_data(source: str, csv_path: str, interval: int, live_on: bool):
+    """Runs on EVERY rerun. Returns an error string or None."""
+    ss = st.session_state
+    err = None
+    if ss.active_source != source:
+        ss.active_source = source
+        ss.data = pd.DataFrame(columns=COLUMNS)
+        ss.last_fetch = 0.0
+
+    if source == "CSV file":
+        try:
+            ss.data = load_csv(csv_path)
+        except FileNotFoundError:
+            err = f"File not found: {csv_path}"
+        except Exception as e:  # noqa: BLE001
+            err = str(e)
+    else:
+        if ss.data.empty:
+            ss.data = seed_history(interval)
+            ss.last_fetch = time.time()
+        elif live_on and time.time() - ss.last_fetch >= interval * 0.9:
+            new = simulate_readings(pd.Timestamp.now().floor("s"))
+            ss.data = (pd.concat([ss.data, new], ignore_index=True)
+                       .tail(MAX_ROWS).reset_index(drop=True))
+            ss.last_fetch = time.time()
+    return err
+
+
+# ----------------------------------------------------------------------------
+# Anomaly detection
+# ----------------------------------------------------------------------------
+def detect(df, window, contamination, v_min, v_max, i_max, p_max) -> pd.DataFrame:
+    d = df.tail(int(window)).copy()
+    d["anomaly_score"] = np.nan
+    d["flag_model"] = False
+
+    # One Isolation Forest per meter, so a 24 A meter isn't an "outlier"
+    # just because a 9 A meter exists.
+    for _, g in d.groupby("meter_id"):
+        if len(g) < 20:
+            continue
+        X = g[FEATURES].astype(float)
+        model = IsolationForest(n_estimators=100, contamination=contamination,
+                                random_state=42).fit(X)
+        d.loc[g.index, "flag_model"] = model.predict(X) == -1
+        d.loc[g.index, "anomaly_score"] = (-model.score_samples(X)).round(3)
+
+    d["flag_voltage"] = (d["voltage"] < v_min) | (d["voltage"] > v_max)
+    d["flag_current"] = d["current"] > i_max
+    d["flag_power"] = d["power_kw"] > p_max
+    d["is_anomaly"] = d[["flag_model", "flag_voltage",
+                         "flag_current", "flag_power"]].any(axis=1)
+
+    reason = (
+        d["flag_model"].map({True: "Isolation Forest outlier; ", False: ""})
+        + d["flag_voltage"].map({True: "Voltage out of range; ", False: ""})
+        + d["flag_current"].map({True: "Current above limit; ", False: ""})
+        + d["flag_power"].map({True: "Power above limit; ", False: ""})
     )
-    current_limit = st.number_input(
-        "Maximum current (A)", value=15.0, step=1.0
+    d["reason"] = reason.str.rstrip("; ").replace("", "—")
+    d["status"] = np.where(d["is_anomaly"], "⚠ ANOMALY", "● Normal")
+    return d
+
+
+# ----------------------------------------------------------------------------
+# UI building blocks
+# ----------------------------------------------------------------------------
+def build_css(theme: dict, page_index: int) -> str:
+    svg = net_svg(theme["accent"], seed=7 + page_index * 11)
+    bg = (
+        f'url("{svg}"), '
+        "repeating-linear-gradient(0deg, rgba(255,255,255,.022) 0 1px, transparent 1px 56px), "
+        "repeating-linear-gradient(90deg, rgba(255,255,255,.022) 0 1px, transparent 1px 56px), "
+        f"radial-gradient(900px 520px at 8% -8%, {theme['glow1']}, transparent 60%), "
+        f"radial-gradient(800px 520px at 100% 0%, {theme['glow2']}, transparent 55%), "
+        f"linear-gradient(160deg, {theme['bg1']}, {theme['bg2']})"
     )
-    energy_multiplier = st.slider(
-        "High-energy threshold multiplier", 1.5, 6.0, 3.0, 0.5
-    )
-    ml_contamination = st.slider(
-        "ML anomaly sensitivity", 0.01, 0.20, 0.05, 0.01
-    )
-
-with st.sidebar.expander("📡  System information", expanded=False):
-    st.write("Refresh interval: 10 seconds")
-    st.write("Detection: Rules + Isolation Forest")
-    st.write("Forecast: Linear Regression")
-
-
-# ---------------- DATA LOADING ----------------
-
-def load_one_file(path):
-    if not os.path.exists(path):
-        return pd.DataFrame()
-
-    try:
-        frame = pd.read_csv(path)
-        frame.columns = frame.columns.astype(str).str.strip()
-
-        missing = [
-            col for col in REQUIRED_COLUMNS
-            if col not in frame.columns
-        ]
-
-        if missing:
-            st.warning(
-                f"{os.path.basename(path)} is missing columns: "
-                + ", ".join(missing)
-            )
-            return pd.DataFrame()
-
-        frame = frame[REQUIRED_COLUMNS].copy()
-        frame["data_source"] = os.path.basename(path)
-        return frame
-
-    except Exception as exc:
-        st.error(f"Could not read {os.path.basename(path)}: {exc}")
-        return pd.DataFrame()
-
-
-def clean_readings(frame):
-    if frame.empty:
-        return pd.DataFrame(
-            columns=REQUIRED_COLUMNS + ["data_source"]
-        )
-
-    cleaned = frame.copy()
-    cleaned["meter_id"] = cleaned["meter_id"].astype(str).str.strip()
-
-    cleaned["timestamp"] = pd.to_datetime(
-        cleaned["timestamp"], errors="coerce"
-    )
-
-    for column in ["energy_kwh", "voltage_v", "current_a"]:
-        cleaned[column] = pd.to_numeric(
-            cleaned[column], errors="coerce"
-        )
-
-    cleaned = cleaned.dropna(subset=REQUIRED_COLUMNS)
-    cleaned = cleaned[
-        (cleaned["meter_id"] != "")
-        & (cleaned["energy_kwh"] >= 0)
-    ].copy()
-
-    return cleaned
-
-
-def load_readings():
-    original_raw = load_one_file(DATA_FILE)
-    live_raw = load_one_file(LIVE_FILE)
-
-    original = clean_readings(original_raw)
-    live = clean_readings(live_raw)
-    live_count = len(live)
-
-    frames = []
-    if not original.empty:
-        frames.append(original)
-    if not live.empty:
-        frames.append(live)
-
-    if not frames:
-        return pd.DataFrame(), 0
-
-    data = pd.concat(frames, ignore_index=True)
-
-    data = data.drop_duplicates(
-        subset=[
-            "meter_id", "timestamp", "energy_kwh",
-            "voltage_v", "current_a"
-        ],
-        keep="last"
-    )
-
-    data = data.sort_values(
-        "timestamp", ascending=True
-    ).reset_index(drop=True)
-
-    return data, live_count
+    css = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+html, body, .stApp {font-family:'Inter',-apple-system,'Segoe UI',sans-serif;}
+.stApp {background: __BG__; background-size: cover, auto, auto, auto, auto, auto; background-repeat: no-repeat; background-attachment: fixed; color:#e5e7eb;}
+.block-container {padding-top:2.2rem; max-width:1280px;}
+#MainMenu, footer {visibility:hidden;}
+header[data-testid="stHeader"] {background:transparent;}
+h1,h2,h3,h4 {color:#fff; letter-spacing:-.01em;}
+[data-testid="stSidebar"] {background:linear-gradient(180deg, rgba(9,7,18,.94), rgba(9,7,18,.84)); backdrop-filter:blur(14px); border-right:1px solid __ACCENT_A__;}
+[data-testid="stSidebar"] label, [data-testid="stSidebar"] p {color:#e5e7eb;}
+.brand {display:flex; align-items:center; gap:.75rem; margin:.2rem 0 1.1rem 0;}
+.brand .logo {width:42px; height:42px; border-radius:12px; background:linear-gradient(135deg,__ACCENT__,__ACCENT2__); display:grid; place-items:center; font-size:1.3rem; box-shadow:0 0 22px __ACCENT_C__;}
+.brand .name {font-weight:800; font-size:1.3rem; color:#fff; line-height:1.1;}
+.brand .tag {font-size:.68rem; color:#9ca3af; letter-spacing:.12em; text-transform:uppercase;}
+.side-h {margin:1.1rem 0 .4rem 0; font-size:.72rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; color:__ACCENT__;}
+[data-testid="stSidebar"] div[role="radiogroup"] {gap:.4rem;}
+[data-testid="stSidebar"] div[role="radiogroup"] > label {background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08); border-radius:12px; padding:.65rem .9rem; width:100%; transition:all .15s ease; cursor:pointer;}
+[data-testid="stSidebar"] div[role="radiogroup"] > label:hover {border-color:__ACCENT_A__; background:rgba(255,255,255,.08);}
+[data-testid="stSidebar"] div[role="radiogroup"] > label > div:first-child {display:none;}
+[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) {background:linear-gradient(90deg,__ACCENT_B__,__ACCENT2_B__); border-color:__ACCENT__; box-shadow:0 0 18px __ACCENT_C__;}
+[data-testid="stSidebar"] div[role="radiogroup"] > label:has(input:checked) p {color:#fff; font-weight:700;}
+[data-testid="stNumberInput"] div[data-baseweb="input"], [data-testid="stNumberInput"] div[data-baseweb="base-input"], [data-testid="stTextInput"] div[data-baseweb="input"], [data-testid="stTextInput"] div[data-baseweb="base-input"] {background:rgba(0,0,0,.45) !important; border-radius:10px !important;}
+[data-testid="stNumberInput"] div[data-baseweb="input"], [data-testid="stTextInput"] div[data-baseweb="input"] {border:1px solid __ACCENT_A__ !important;}
+input, textarea {color:#f8fafc !important; -webkit-text-fill-color:#f8fafc !important; background:transparent !important; caret-color:__ACCENT__; font-weight:600;}
+[data-testid="stNumberInput"] button {background:rgba(255,255,255,.08) !important; color:#f8fafc !important; border:none !important;}
+[data-testid="stNumberInput"] button:hover {background:__ACCENT_B__ !important;}
+div[data-baseweb="select"] > div {background:rgba(0,0,0,.45) !important; border:1px solid __ACCENT_A__ !important; border-radius:10px !important; color:#f8fafc !important;}
+div[data-baseweb="select"] span, div[data-baseweb="select"] div {color:#f8fafc;}
+ul[role="listbox"] {background:#14101f !important;}
+li[role="option"] {color:#f8fafc !important;}
+li[role="option"]:hover {background:__ACCENT_B__ !important;}
+div[data-baseweb="slider"] div[role="slider"] {background:__ACCENT__ !important; box-shadow:0 0 12px __ACCENT_C__;}
+.page-title {font-size:2.1rem; font-weight:800; letter-spacing:-.02em; background:linear-gradient(90deg,#fff,__ACCENT__ 70%,__ACCENT2__); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; line-height:1.15;}
+.page-sub {color:#9ca3af; margin:.2rem 0 1.1rem 0;}
+.rg-status {display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; padding:.85rem 1.1rem; border-radius:14px; background:linear-gradient(90deg,__ACCENT_B__,__ACCENT2_B__); border:1px solid __ACCENT_A__; color:#fff; font-weight:700; letter-spacing:.03em; margin-bottom:1.1rem; backdrop-filter:blur(8px);}
+.rg-status .dot {width:11px; height:11px; border-radius:50%; background:currentColor; animation:rgpulse 1.6s infinite;}
+.rg-status .detail {margin-left:auto; font-weight:500; color:#d1d5db; font-size:.85rem; letter-spacing:0;}
+@keyframes rgpulse {0%{box-shadow:0 0 0 0 currentColor;} 70%{box-shadow:0 0 0 10px transparent;} 100%{box-shadow:0 0 0 0 transparent;}}
+.kpi {background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.09); border-radius:16px; padding:1rem 1.15rem; backdrop-filter:blur(8px); position:relative; overflow:hidden; margin-bottom:.9rem;}
+.kpi:before {content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:linear-gradient(180deg,__ACCENT__,__ACCENT2__);}
+.kpi .lbl {font-size:.7rem; letter-spacing:.1em; text-transform:uppercase; color:#9ca3af;}
+.kpi .val {font-size:1.85rem; font-weight:800; color:#fff; line-height:1.25;}
+.kpi .sub {font-size:.78rem; color:#9ca3af;}
+.section-h {font-size:1.05rem; font-weight:700; color:#fff; margin:1.2rem 0 .6rem 0;}
+.rg-wrap {max-height:460px; overflow:auto; border:1px solid rgba(255,255,255,.1); border-radius:14px; background:rgba(8,6,16,.6); backdrop-filter:blur(8px);}
+table.rg {width:100%; border-collapse:collapse; font-size:.86rem;}
+table.rg th {position:sticky; top:0; background:rgba(16,12,30,.97); color:__ACCENT__; text-align:left; padding:.65rem .85rem; font-weight:700; letter-spacing:.06em; font-size:.72rem; text-transform:uppercase; border-bottom:1px solid __ACCENT_A__;}
+table.rg td {padding:.55rem .85rem; color:#e5e7eb; border-bottom:1px solid rgba(255,255,255,.05);}
+table.rg tr:hover td {background:rgba(255,255,255,.04);}
+table.rg tr.bad td {background:rgba(244,63,94,.13); color:#fff;}
+table.rg tr.bad td:first-child {box-shadow:inset 3px 0 0 #fb7185;}
+.stTabs [data-baseweb="tab-list"] {gap:.4rem;}
+.stTabs [data-baseweb="tab"] {background:rgba(255,255,255,.05); border-radius:10px; padding:.4rem 1rem; color:#e5e7eb;}
+.stTabs [aria-selected="true"] {background:linear-gradient(90deg,__ACCENT_B__,__ACCENT2_B__); color:#fff;}
+.stDownloadButton button, .stButton button {background:linear-gradient(90deg,__ACCENT_B__,__ACCENT2_B__); color:#fff; border:1px solid __ACCENT_A__; border-radius:10px; font-weight:600;}
+.stDownloadButton button:hover, .stButton button:hover {border-color:__ACCENT__; color:#fff;}
+</style>
+"""
+    tokens = {
+        "__BG__": bg,
+        "__ACCENT2_B__": rgba(theme["accent2"], 0.16),
+        "__ACCENT_A__": rgba(theme["accent"], 0.35),
+        "__ACCENT_B__": rgba(theme["accent"], 0.22),
+        "__ACCENT_C__": rgba(theme["accent"], 0.30),
+        "__ACCENT2__": theme["accent2"],
+        "__ACCENT__": theme["accent"],
+    }
+    for k, v in tokens.items():
+        css = css.replace(k, v)
+    return css
 
 
-raw_df, live_count = load_readings()
-
-if raw_df.empty:
-    st.error(
-        "No valid readings found. Please check the data folder "
-        "and CSV files."
-    )
-    st.stop()
+def kpi(label: str, value: str, sub: str = "") -> str:
+    return (f'<div class="kpi"><div class="lbl">{_html.escape(label)}</div>'
+            f'<div class="val">{_html.escape(value)}</div>'
+            f'<div class="sub">{_html.escape(sub)}</div></div>')
 
 
-# ---------------- DATA DIAGNOSTICS ----------------
-
-latest_timestamp = raw_df["timestamp"].max()
-
-with st.sidebar.expander("📂  Data file check", expanded=False):
-    st.write(f"Project folder: `{BASE_DIR}`")
-    st.write(f"Original CSV exists: {os.path.exists(DATA_FILE)}")
-    st.write(f"Live CSV exists: {os.path.exists(LIVE_FILE)}")
-    st.write(f"Live records loaded: {live_count:,}")
-    st.write(f"Total records loaded: {len(raw_df):,}")
-    st.write(f"Latest timestamp: {latest_timestamp}")
-
-# ---------------- RULE-BASED ANOMALY DETECTION ----------------
-
-def detect_rule_anomalies(data):
-    """Vectorized detection for faster processing."""
-
-    df = data.copy()
-    df = df.sort_values(
-        ["meter_id", "timestamp"]
-    ).reset_index(drop=True)
-
-    baseline = df.groupby("meter_id")["energy_kwh"].transform("median")
-    previous = df.groupby("meter_id")["energy_kwh"].shift(1)
-
-    high_energy = (
-        (baseline > 0)
-        & (df["energy_kwh"] > baseline * energy_multiplier)
-    )
-
-    abnormal_voltage = (
-        (df["voltage_v"] < voltage_min)
-        | (df["voltage_v"] > voltage_max)
-    )
-
-    high_current = df["current_a"] > current_limit
-
-    sudden_spike = (
-        (previous > 0)
-        & (df["energy_kwh"] > previous * 3)
-    )
-
-    reasons = pd.Series("", index=df.index, dtype="object")
-
-    reasons.loc[high_energy] += "High Energy Consumption, "
-    reasons.loc[abnormal_voltage] += "Abnormal Voltage, "
-    reasons.loc[high_current] += "High Current, "
-    reasons.loc[sudden_spike] += "Sudden Usage Spike, "
-
-    df["anomaly_reason"] = reasons.str.rstrip(", ")
-    df.loc[
-        df["anomaly_reason"] == "",
-        "anomaly_reason"
-    ] = "Normal"
-
-    df["status"] = np.where(
-        reasons != "",
-        "ABNORMAL",
-        "NORMAL"
-    )
-
-    df["severity"] = "NORMAL"
-    df.loc[high_energy | sudden_spike, "severity"] = "HIGH"
-    df.loc[
-        abnormal_voltage | high_current,
-        "severity"
-    ] = "CRITICAL"
-
-    return df
-
-
-rule_df = detect_rule_anomalies(raw_df)
-
-
-# ---------------- MACHINE LEARNING DETECTION ----------------
-
-@st.cache_data(ttl=30, show_spinner=False)
-def run_cached_ml_detection(data, contamination):
-    features = ["energy_kwh", "voltage_v", "current_a"]
-
-    model = IsolationForest(
-        n_estimators=60,
-        contamination=contamination,
-        random_state=42,
-        n_jobs=-1
-    )
-
-    predictions = model.fit_predict(data[features])
-
-    return predictions == -1
-
-
-def detect_ml_anomalies(df):
-    features = ["energy_kwh", "voltage_v", "current_a"]
-
-    try:
-        df = df.copy()
-
-        valid_data = df[features].replace(
-            [np.inf, -np.inf], np.nan
-        ).fillna(0)
-
-        if len(valid_data) < 10:
-            df["ml_anomaly"] = False
+def status_banner(df, err, source, live_on, interval) -> None:
+    now = pd.Timestamp.now()
+    if err:
+        color, title = "#ef4444", "LIVE DATA CONNECTION: OFFLINE"
+        detail = err
+    elif df.empty:
+        color, title = "#f59e0b", "LIVE DATA CONNECTION: WAITING FOR DATA"
+        detail = "No readings received yet"
+    else:
+        last = df["timestamp"].max()
+        age = max(0, int((now - last).total_seconds()))
+        detail = f"Last reading {last.strftime('%H:%M:%S')} · {len(df):,} readings loaded"
+        if source == "CSV file" and age > max(60, 5 * interval):
+            color, title = "#f59e0b", "LIVE DATA CONNECTION: NO NEW READINGS"
+            detail = (f"Newest reading is {age // 60} min old - "
+                      "is something still writing to the CSV?")
+        elif not live_on:
+            color, title = "#f59e0b", "LIVE DATA CONNECTION: PAUSED"
         else:
-            df["ml_anomaly"] = run_cached_ml_detection(
-                valid_data,
-                ml_contamination
-            )
-
-    except Exception as exc:
-        df["ml_anomaly"] = False
-        st.warning(f"ML detection could not run: {exc}")
-
-    return df
+            color, title = "#22c55e", "LIVE DATA CONNECTION: ONLINE"
+    md(f'<div class="rg-status"><span class="dot" style="color:{color}"></span>'
+       f'<span>{title}</span><span class="detail">{_html.escape(detail)}</span></div>')
 
 
+def render_table(df: pd.DataFrame, columns, max_rows: int = 150) -> None:
+    """Dark-theme HTML table. columns = [(key, label), ...]."""
+    d = df.head(max_rows)
+    head = "".join(f"<th>{_html.escape(lbl)}</th>" for _, lbl in columns)
+    body = []
+    for _, r in d.iterrows():
+        cls = ' class="bad"' if bool(r.get("is_anomaly", False)) else ""
+        tds = "".join(f"<td>{_html.escape(fmt(r[k]))}</td>" for k, _ in columns)
+        body.append(f"<tr{cls}>{tds}</tr>")
+    if not body:
+        body = [f'<tr><td colspan="{len(columns)}">No rows to show.</td></tr>']
+    md(f'<div class="rg-wrap"><table class="rg"><thead><tr>{head}</tr></thead>'
+       f'<tbody>{"".join(body)}</tbody></table></div>')
 
-full_df = detect_ml_anomalies(rule_df)
+
+def style_chart(chart: alt.Chart) -> alt.Chart:
+    return (chart.configure(background="transparent")
+            .configure_view(strokeWidth=0)
+            .configure_axis(labelColor="#cbd5e1", titleColor="#cbd5e1",
+                            gridColor="rgba(255,255,255,0.07)",
+                            domainColor="rgba(255,255,255,0.18)")
+            .configure_legend(labelColor="#e2e8f0", titleColor="#e2e8f0"))
 
 
-# ---------------- COMBINED DETECTION ----------------
-
-rule_flag = full_df["status"].eq("ABNORMAL")
-ml_flag = full_df["ml_anomaly"].fillna(False).astype(bool)
-
-full_df["combined_status"] = np.select(
-    [
-        rule_flag & ml_flag,
-        rule_flag,
-        ml_flag
-    ],
-    [
-        "RULE + ML DETECTED",
-        "RULE ONLY",
-        "ML ONLY"
-    ],
-    default="NORMAL"
-)
-
-# ---------------- ALERT EXPLANATIONS ----------------
-
-def explain_alert(row):
-
-    reason = str(row["anomaly_reason"])
-    explanations = []
-
-    if "High Energy Consumption" in reason:
-        explanations.append(
-            "Energy consumption is significantly higher than "
-            "the meter's normal baseline."
-        )
-
-    if "Abnormal Voltage" in reason:
-        explanations.append(
-            "Voltage is outside the configured monitoring range."
-        )
-
-    if "High Current" in reason:
-        explanations.append(
-            "Current exceeds the configured monitoring limit."
-        )
-
-    if "Sudden Usage Spike" in reason:
-        explanations.append(
-            "A sudden increase in energy usage was detected."
-        )
-
-    if not explanations:
-        return (
-            "No rule-based anomaly detected.",
-            "Continue regular monitoring."
-        )
-
-    return (
-        " ".join(explanations),
-        "Check meter readings, connected electrical loads and "
-        "wiring. If the abnormal reading continues, request "
-        "inspection by a qualified electrician."
+def line_chart(d: pd.DataFrame, y: str, title: str, height: int = 320):
+    d = d[["timestamp", "meter_id", y, "is_anomaly"]]
+    meters = sorted(d["meter_id"].unique())
+    colors = [PALETTE[i % len(PALETTE)] for i in range(len(meters))]
+    tip = ["meter_id:N", alt.Tooltip("timestamp:T", format="%H:%M:%S"), f"{y}:Q"]
+    lines = alt.Chart(d).mark_line(strokeWidth=2, interpolate="monotone").encode(
+        x=alt.X("timestamp:T", title=None),
+        y=alt.Y(f"{y}:Q", title=title, scale=alt.Scale(zero=False)),
+        color=alt.Color("meter_id:N", scale=alt.Scale(domain=meters, range=colors),
+                        legend=alt.Legend(orient="bottom", title=None)),
+        tooltip=tip,
     )
+    bad = alt.Chart(d[d["is_anomaly"]]).mark_point(
+        shape="diamond", size=120, filled=True, color="#fb7185",
+        stroke="white", strokeWidth=1,
+    ).encode(x="timestamp:T", y=f"{y}:Q", tooltip=tip)
+    return style_chart((lines + bad).properties(height=height))
 
 
-explanations = full_df.apply(explain_alert, axis=1)
+# ----------------------------------------------------------------------------
+# App
+# ----------------------------------------------------------------------------
+init_state()
 
-full_df["alert_explanation"] = [
-    item[0] for item in explanations
-]
+with st.sidebar:
+    md('<div class="brand"><div class="logo">⚡</div><div>'
+       '<div class="name">RamaGrid</div><div class="tag">Meter Intelligence</div>'
+       '</div></div>')
+    page = st.radio("Navigation", list(PAGES.keys()),
+                    format_func=lambda p: f"{PAGES[p]['icon']}  {p}",
+                    label_visibility="collapsed")
 
-full_df["recommendation"] = [
-    item[1] for item in explanations
-]
+    md('<div class="side-h">Live feed</div>')
+    live_on = st.toggle("Live updates", value=True)
+    interval = st.slider("Refresh every (seconds)", 2, 60, 5)
+    source = st.selectbox("Data source", ["Simulated meters", "CSV file"])
+    csv_path = "readings.csv"
+    if source == "CSV file":
+        csv_path = st.text_input("CSV path", value="readings.csv")
 
+    md('<div class="side-h">Detection settings</div>')
+    window = st.number_input("Analysis window (rows)", min_value=100,
+                             max_value=MAX_ROWS, value=600, step=50)
+    contamination = st.slider("Expected anomaly rate", 0.01, 0.30, 0.05, 0.01)
+    v_min = st.number_input("Min voltage (V)", value=207.0, step=1.0)
+    v_max = st.number_input("Max voltage (V)", value=253.0, step=1.0)
+    i_max = st.number_input("Max current (A)", value=35.0, step=1.0)
+    p_max = st.number_input("Max power (kW)", value=8.0, step=0.5)
 
-# ---------------- METER FILTER ----------------
+theme = PAGES[page]
+md(build_css(theme, list(PAGES).index(page)))
 
-meter_options = ["All Meters"] + sorted(
-    full_df["meter_id"].unique().tolist()
-)
+# 1) trigger a rerun on a timer  2) pull fresh data on every rerun
+if live_on and HAS_AUTOREFRESH:
+    st_autorefresh(interval=int(interval * 1000), key="rg_autorefresh")
 
-st.sidebar.divider()
-st.sidebar.markdown("### Meter filter")
-selected_meter = st.sidebar.selectbox(
-    "Select electricity meter",
-    meter_options
-)
+err = update_data(source, csv_path, interval, live_on)
+df = st.session_state.data
 
-if selected_meter == "All Meters":
-    df = full_df.copy()
-else:
-    df = full_df[
-        full_df["meter_id"] == selected_meter
-    ].copy()
+md(f'<div class="page-title">{_html.escape(page)}</div>'
+   f'<div class="page-sub">{_html.escape(theme["sub"])}</div>')
+status_banner(df, err, source, live_on, interval)
 
 if df.empty:
-    st.warning("No readings available for this meter.")
-    st.stop()
+    st.info("Waiting for readings. Check the data source in the sidebar.")
+else:
+    det = detect(df, window, contamination, v_min, v_max, i_max, p_max)
+    latest = det.sort_values("timestamp").groupby("meter_id").tail(1)
+    latest = latest.sort_values("meter_id")
+    n_bad = int(det["is_anomaly"].sum())
 
-# Shared summary values are used by multiple navigation pages.
-total_readings = len(df)
-total_meters = df["meter_id"].nunique()
-total_abnormal = int((df["status"] == "ABNORMAL").sum())
-total_normal = total_readings - total_abnormal
-critical_count = int((df["severity"] == "CRITICAL").sum())
-high_count = int((df["severity"] == "HIGH").sum())
+    # ---------------------------------------------------------------- Overview
+    if page == "Overview":
+        c = st.columns(4)
+        c[0].markdown(kpi("Readings analysed", f"{len(det):,}", "in current window"),
+                      unsafe_allow_html=True)
+        c[1].markdown(kpi("Active meters", str(latest["meter_id"].nunique()),
+                          "reporting now"), unsafe_allow_html=True)
+        c[2].markdown(kpi("Anomalies flagged", f"{n_bad:,}",
+                          f"{n_bad / max(len(det), 1):.1%} of readings"),
+                      unsafe_allow_html=True)
+        c[3].markdown(kpi("Avg voltage", f"{det['voltage'].mean():.1f} V",
+                          "across all meters"), unsafe_allow_html=True)
+        c = st.columns(3)
+        c[0].markdown(kpi("Total load now", f"{latest['power_kw'].sum():.2f} kW",
+                          "sum of latest meter readings"), unsafe_allow_html=True)
+        c[1].markdown(kpi("Peak power", f"{det['power_kw'].max():.2f} kW",
+                          "highest reading in window"), unsafe_allow_html=True)
+        c[2].markdown(kpi("Meters in alert", str(int(latest["is_anomaly"].sum())),
+                          "latest reading flagged"), unsafe_allow_html=True)
 
-# ---------------- ALERT NOTIFICATIONS ----------------
+        md('<div class="section-h">Power draw over time</div>')
+        st.altair_chart(line_chart(det, "power_kw", "Power (kW)"), theme=None)
 
-if "seen_alerts" not in st.session_state:
-    st.session_state.seen_alerts = set()
+        md('<div class="section-h">Meter status</div>')
+        render_table(latest, [("meter_id", "Meter"), ("voltage", "Voltage (V)"),
+                              ("current", "Current (A)"), ("power_kw", "Power (kW)"),
+                              ("status", "Status")])
 
-new_alerts = (
-    df[df["status"] == "ABNORMAL"]
-    .sort_values("timestamp", ascending=False)
-    .head(20)
-)
+    # ------------------------------------------------------------ Live Readings
+    elif page == "Live Readings":
+        all_meters = sorted(det["meter_id"].unique())
+        chosen = st.multiselect("Meters", all_meters, default=all_meters)
+        view = det[det["meter_id"].isin(chosen)]
+        if view.empty:
+            st.info("Select at least one meter.")
+        else:
+            t1, t2, t3 = st.tabs(["Voltage", "Current", "Power"])
+            with t1:
+                st.altair_chart(line_chart(view, "voltage", "Voltage (V)"), theme=None)
+            with t2:
+                st.altair_chart(line_chart(view, "current", "Current (A)"), theme=None)
+            with t3:
+                st.altair_chart(line_chart(view, "power_kw", "Power (kW)"), theme=None)
+            md('<div class="section-h">Latest readings</div>')
+            recent = view.sort_values("timestamp", ascending=False)
+            render_table(recent, [("timestamp", "Time"), ("meter_id", "Meter"),
+                                  ("voltage", "Voltage (V)"), ("current", "Current (A)"),
+                                  ("power_kw", "Power (kW)"), ("status", "Status")],
+                         max_rows=60)
 
-for alert in new_alerts.itertuples(index=False):
+    # --------------------------------------------------------- Anomaly Detection
+    elif page == "Anomaly Detection":
+        by_model = int(det["flag_model"].sum())
+        by_limit = int((det["flag_voltage"] | det["flag_current"] | det["flag_power"]).sum())
+        c = st.columns(3)
+        c[0].markdown(kpi("Anomalies flagged", f"{n_bad:,}",
+                          f"{n_bad / max(len(det), 1):.1%} of window"),
+                      unsafe_allow_html=True)
+        c[1].markdown(kpi("Isolation Forest", f"{by_model:,}", "statistical outliers"),
+                      unsafe_allow_html=True)
+        c[2].markdown(kpi("Limit breaches", f"{by_limit:,}", "voltage / current / power"),
+                      unsafe_allow_html=True)
 
-    alert_key = (
-        str(alert.meter_id),
-        str(alert.timestamp),
-        float(alert.energy_kwh),
-        float(alert.voltage_v),
-        float(alert.current_a)
-    )
+        bad_df = det[det["is_anomaly"]].sort_values("timestamp", ascending=False)
+        if bad_df.empty:
+            st.success("No anomalies in the current window.")
+        else:
+            md('<div class="section-h">Anomalies by meter</div>')
+            counts = bad_df.groupby("meter_id").size().reset_index(name="anomalies")
+            bars = alt.Chart(counts).mark_bar(
+                cornerRadiusTopLeft=6, cornerRadiusTopRight=6, color=theme["accent"],
+            ).encode(x=alt.X("meter_id:N", title=None, axis=alt.Axis(labelAngle=0)),
+                     y=alt.Y("anomalies:Q", title="Anomalies"),
+                     tooltip=["meter_id:N", "anomalies:Q"]).properties(height=240)
+            st.altair_chart(style_chart(bars), theme=None)
 
-    if alert_key not in st.session_state.seen_alerts:
-        st.session_state.seen_alerts.add(alert_key)
+            md('<div class="section-h">Flagged readings</div>')
+            render_table(bad_df, [("timestamp", "Time"), ("meter_id", "Meter"),
+                                  ("voltage", "Voltage (V)"), ("current", "Current (A)"),
+                                  ("power_kw", "Power (kW)"),
+                                  ("anomaly_score", "Score"), ("reason", "Why flagged")],
+                         max_rows=200)
+            export = bad_df[["timestamp", "meter_id", "voltage", "current",
+                             "power_kw", "anomaly_score", "reason"]]
+            st.download_button("Download anomalies (CSV)",
+                               data=export.to_csv(index=False).encode("utf-8"),
+                               file_name="ramagrid_anomalies.csv", mime="text/csv")
 
-        st.toast(
-            f"{alert.meter_id}: {alert.anomaly_reason}",
-            icon="🚨"
-        )
-if page == 'Overview':
-    # ---------------- SYSTEM OVERVIEW ----------------
-
-    section("📊 SYSTEM OVERVIEW")
-
-    total_readings = len(df)
-    total_meters = df["meter_id"].nunique()
-    total_abnormal = int((df["status"] == "ABNORMAL").sum())
-    total_normal = total_readings - total_abnormal
-    critical_count = int((df["severity"] == "CRITICAL").sum())
-    high_count = int((df["severity"] == "HIGH").sum())
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric("TOTAL READINGS", f"{total_readings:,}")
-    c2.metric("ACTIVE METERS", total_meters)
-    c3.metric("NORMAL READINGS", total_normal)
-    c4.metric("ABNORMAL READINGS", total_abnormal)
-
-    c5, c6, c7, c8 = st.columns(4)
-
-    c5.metric("CRITICAL ALERTS", critical_count)
-    c6.metric("HIGH ALERTS", high_count)
-    c7.metric("ML ANOMALIES", int(df["ml_anomaly"].sum()))
-    c8.metric("LIVE CSV READINGS", live_count)
-
-    st.caption(
-        f"Latest reading timestamp: {df['timestamp'].max()}"
-    )
-
-
-
-
-
-if page == 'Live Monitoring':
-    # ---------------- LIVE DATA CONNECTION ----------------
-
-    section("📡 LIVE DATA CONNECTION")
-
-    st.markdown("""
-<div style="
-    background-color: #163b2b;
-    border: 1px solid #28a745;
-    border-radius: 10px;
-    padding: 15px;
-    color: #ffffff;
-    font-weight: bold;
-">
-    🟢 LIVE DATA CONNECTION: ONLINE
-</div>
-""", unsafe_allow_html=True)
-    st.write("RAMA GRID monitoring system is active.")
-    st.write("Connection Status: ONLINE")
-
-
-if page == 'Overview':
-
-    # ---------------- CONSUMPTION TREND ----------------
-
-    section("📈 CONSUMPTION TREND")
-
-    trend_data = df.copy()
-
-    trend_data["timestamp"] = pd.to_datetime(
-        trend_data["timestamp"],
-        errors="coerce"
-    )
-
-    trend_data = trend_data.dropna(
-        subset=["timestamp", "energy_kwh"]
-    )
-
-    trend_data = trend_data.sort_values("timestamp")
-
-    # Limit chart points for faster rendering
-    if len(trend_data) > 2000:
-        trend_data = trend_data.tail(2000)
-
-    fig = px.line(
-        trend_data,
-        x="timestamp",
-        y="energy_kwh",
-        color="meter_id",
-        title="Electricity Consumption Over Time",
-        labels={
-            "timestamp": "Time",
-            "energy_kwh": "Energy Consumption (kWh)",
-            "meter_id": "Electricity Meter"
-        }
-    )
-
-    fig.update_layout(
-        template="plotly_dark",
-        height=450,
-        hovermode="x unified"
-    )
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True
-    )
-
-    # ---------------- PEAK CONSUMPTION ----------------
-
-    section("📈 PEAK CONSUMPTION ANALYSIS")
-
-    peak_row = df.loc[df["energy_kwh"].idxmax()]
-
-    p1, p2, p3 = st.columns(3)
-
-    p1.metric(
-        "PEAK ENERGY",
-        f"{peak_row['energy_kwh']:.2f} kWh"
-    )
-
-    p2.metric(
-        "METER",
-        str(peak_row["meter_id"])
-    )
-
-    p3.metric(
-        "PEAK VOLTAGE",
-        f"{peak_row['voltage_v']:.2f} V"
-    )
-
-    st.caption(
-        f"Peak reading recorded at: {peak_row['timestamp']}"
-    )
-
-
-    # ---------------- SEVERITY DISTRIBUTION ----------------
-
-    section("🚨 ALERT SEVERITY DISTRIBUTION")
-
-    severity_data = (
-        df["severity"]
-        .value_counts()
-        .rename_axis("Severity")
-        .reset_index(name="Count")
-    )
-
-    fig_severity = px.pie(
-        severity_data,
-        names="Severity",
-        values="Count",
-        hole=0.55,
-        title="Reading Severity Breakdown"
-    )
-
-    fig_severity.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#E5EDF5")
-    )
-
-    st.plotly_chart(
-        fig_severity,
-        use_container_width=True
-    )
-
-
-
-
-if page == 'Anomaly Detection':
-    # ---------------- ANOMALY DISTRIBUTION ----------------
-
-    section("🔍 ANOMALY DISTRIBUTION")
-
-    abnormal_data = df[
-        df["status"] == "ABNORMAL"
-    ].copy()
-
-    if not abnormal_data.empty:
-
-        reason_counts = (
-            abnormal_data["anomaly_reason"]
-            .str.split(", ")
-            .explode()
-            .value_counts()
-            .rename_axis("Anomaly")
-            .reset_index(name="Count")
-        )
-
-        fig_anomaly = px.bar(
-            reason_counts,
-            x="Anomaly",
-            y="Count",
-            color="Anomaly",
-            text="Count",
-            title="Detected Anomaly Categories"
-        )
-
-        fig_anomaly.update_layout(
-            template="plotly_dark",
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(0,0,0,0)",
-            font=dict(color="#E5EDF5"),
-            showlegend=False
-        )
-
-        st.plotly_chart(
-            fig_anomaly,
-            use_container_width=True
-        )
-
+    # ------------------------------------------------------------- Data & Setup
     else:
-        st.success(
-            "No rule-based anomalies detected in selected readings."
+        md('<div class="section-h">How readings update</div>')
+        st.markdown(
+            f"- **Source:** {source}\n"
+            f"- **Refresh:** every {interval}s "
+            f"({'streamlit-autorefresh' if HAS_AUTOREFRESH else 'sleep + rerun fallback - install streamlit-autorefresh for smoother updates'})\n"
+            f"- **Rows held in memory:** {len(df):,} (max {MAX_ROWS:,})\n"
+            f"- **Newest reading:** {df['timestamp'].max().strftime('%Y-%m-%d %H:%M:%S')}"
         )
-    # ---------------- LATEST ALERTS ----------------
-
-    latest_alerts = (
-        df[df["status"] == "ABNORMAL"]
-        .sort_values("timestamp", ascending=False)
-        .head(5)
-    )
-
-    show_table(
-        latest_alerts[
-            [
-                "meter_id", "timestamp", "energy_kwh",
-                "voltage_v", "current_a", "severity",
-                "anomaly_reason"
-            ]
-        ],
-        "🚨 LATEST INSTANT ALERTS - TOP 5"
-    )
-
-
-    # ---------------- SMART ALERT DIAGNOSIS ----------------
-
-    section("🧠 SMART ALERT DIAGNOSIS")
-
-    if not latest_alerts.empty:
-
-        for _, alert in latest_alerts.iterrows():
-
-            with st.expander(
-                f"{alert['meter_id']} | {alert['severity']} | "
-                f"{alert['timestamp']}"
-            ):
-
-                st.write(
-                    "**Detected issue:**",
-                    alert["anomaly_reason"]
-                )
-
-                st.write(
-                    "**Explanation:**",
-                    alert["alert_explanation"]
-                )
-
-                st.write(
-                    "**Recommended action:**",
-                    alert["recommendation"]
-                )
-
-    else:
-        st.info(
-            "No alert diagnosis is required at this moment."
-        )
-
-
-    # ---------------- COMPLETE ANOMALY REPORT ----------------
-
-    all_alerts = (
-        df[df["status"] == "ABNORMAL"]
-        .sort_values("timestamp", ascending=False)
-    )
-
-    show_table(
-        all_alerts[
-            [
-                "meter_id", "timestamp", "energy_kwh",
-                "voltage_v", "current_a", "anomaly_reason",
-                "severity", "combined_status"
-            ]
-        ],
-        "📋 COMPLETE ANOMALY REPORT"
-    )
-
-
-
-
-if page == 'Meter Health':
-    # ---------------- METER HEALTH AND RISK ----------------
-
-    section("🛡️ METER HEALTH & RISK ASSESSMENT")
-
-    meter_health = (
-        df.groupby("meter_id")
-        .agg(
-            total_readings=("status", "count"),
-            abnormal_readings=(
-                "status",
-                lambda x: x.eq("ABNORMAL").sum()
-            ),
-            average_energy=("energy_kwh", "mean"),
-            average_voltage=("voltage_v", "mean"),
-            average_current=("current_a", "mean")
-        )
-        .reset_index()
-    )
-
-    meter_health["risk_score"] = (
-        meter_health["abnormal_readings"]
-        .div(meter_health["total_readings"])
-        .mul(100)
-        .round(2)
-    )
-
-    meter_health["health_indicator"] = (
-        100 - meter_health["risk_score"]
-    ).round(2)
-
-    meter_health["risk_level"] = np.select(
-        [
-            meter_health["risk_score"] >= 50,
-            meter_health["risk_score"] >= 20
-        ],
-        [
-            "HIGH RISK",
-            "MEDIUM RISK"
-        ],
-        default="LOW RISK"
-    )
-
-    show_table(
-        meter_health,
-        "METER HEALTH REPORT"
-    )
-    # ---------------- METER PERFORMANCE RANKING ----------------
-
-    ranking = (
-        meter_health.sort_values(
-            "risk_score",
-            ascending=True
-        ).reset_index(drop=True)
-    )
-
-    ranking.insert(
-        0,
-        "Rank",
-        range(1, len(ranking) + 1)
-    )
-
-    show_table(
-        ranking[
-            [
-                "Rank", "meter_id", "risk_score",
-                "health_indicator", "risk_level"
-            ]
-        ],
-        "🏆 METER PERFORMANCE RANKING"
-    )
-
-    st.caption(
-        "Ranking is based on the percentage of rule-based abnormal "
-        "readings. It is not a guarantee of meter safety."
-    )
-
-
-    # ---------------- SUSPICIOUS USAGE INVESTIGATION ----------------
-
-    section("🔎 SUSPICIOUS USAGE INVESTIGATION")
-
-    investigation = (
-        df.groupby("meter_id")
-        .agg(
-            total_readings=("status", "count"),
-            abnormal_readings=(
-                "status",
-                lambda x: (x == "ABNORMAL").sum()
-            )
-        )
-        .reset_index()
-    )
-
-    investigation["anomaly_rate"] = (
-        investigation["abnormal_readings"]
-        / investigation["total_readings"] * 100
-    ).round(2)
-
-
-    def investigation_priority(rate):
-        if rate >= 50:
-            return "HIGH PRIORITY"
-        if rate >= 20:
-            return "MEDIUM PRIORITY"
-        return "LOW PRIORITY"
-
-
-    investigation["priority"] = (
-        investigation["anomaly_rate"].apply(
-            investigation_priority
-        )
-    )
-
-    show_table(
-        investigation,
-        "METER INVESTIGATION SUMMARY"
-    )
-
-    st.caption(
-        "Investigation flags are monitoring indicators only. "
-        "Abnormal readings do not prove electricity theft or tampering."
-    )
-
-
-    # ---------------- CONSUMPTION MONITORING INDICATOR ----------------
-
-    section("⚡ CONSUMPTION MONITORING INDICATOR")
-
-    abnormal_rate = (
-        total_abnormal / total_readings * 100
-    ) if total_readings else 0
-
-    monitoring_indicator = 100 - abnormal_rate
-
-    e1, e2, e3 = st.columns(3)
-
-    e1.metric(
-        "TOTAL READINGS",
-        total_readings
-    )
-
-    e2.metric(
-        "ABNORMAL READING RATE",
-        f"{abnormal_rate:.2f}%"
-    )
-
-    e3.metric(
-        "MONITORING INDICATOR",
-        f"{monitoring_indicator:.2f}%"
-    )
-
-    st.progress(
-        float(monitoring_indicator / 100)
-    )
-
-    st.caption(
-        "Monitoring indicator = 100% minus abnormal reading percentage. "
-        "It is not a measurement of physical electricity efficiency."
-    )
-
-
-
-
-if page == 'Analytics & Forecast':
-    # ---------------- METER COMPARISON ----------------
-
-    section("📊 METER COMPARISON ANALYTICS")
-
-    meter_comparison = (
-        df.groupby("meter_id")
-        .agg(
-            average_energy=("energy_kwh", "mean"),
-            average_voltage=("voltage_v", "mean"),
-            average_current=("current_a", "mean")
-        )
-        .reset_index()
-    )
-
-    comparison_metric = st.selectbox(
-        "Choose comparison parameter",
-        [
-            "average_energy",
-            "average_voltage",
-            "average_current"
-        ],
-        format_func=lambda value: {
-            "average_energy": "Average Energy (kWh)",
-            "average_voltage": "Average Voltage (V)",
-            "average_current": "Average Current (A)"
-        }[value]
-    )
-
-    fig_comparison = px.bar(
-        meter_comparison,
-        x="meter_id",
-        y=comparison_metric,
-        color="meter_id",
-        text_auto=".2f",
-        title="Meter Performance Comparison"
-    )
-
-    fig_comparison.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#E5EDF5"),
-        showlegend=False
-    )
-
-    st.plotly_chart(
-        fig_comparison,
-        use_container_width=True
-    )
-
-
-    # ---------------- LATEST ELECTRICITY READINGS ----------------
-
-    section("📟 LATEST ELECTRICITY READINGS")
-
-    latest_readings = (
-        df.sort_values(
-            "timestamp",
-            ascending=False
-        )
-        .head(10)
-        .copy()
-    )
-
-    show_table(
-        latest_readings[
-            [
-                "meter_id", "timestamp", "energy_kwh",
-                "voltage_v", "current_a", "severity",
-                "combined_status"
-            ]
-        ],
-        "LATEST 10 METER READINGS"
-    )
-
-
-if page == 'AI / ML Analysis':
-    # ---------------- MACHINE LEARNING REPORT ----------------
-
-    section("🤖 MACHINE LEARNING ANOMALY REPORT")
-
-    ml_alerts = (
-        df.loc[df["ml_anomaly"].eq(True)]
-        .sort_values("timestamp", ascending=False)
-    )
-
-    m1, m2 = st.columns(2)
-
-    m1.metric(
-        "TOTAL ML ANOMALIES",
-        len(ml_alerts)
-    )
-
-    m2.metric(
-        "ML NORMAL READINGS",
-        len(df) - len(ml_alerts)
-    )
-
-    if not ml_alerts.empty:
-
-        display_ml_alerts = ml_alerts.head(100)
-
-        show_table(
-            display_ml_alerts[
-                [
-                    "meter_id", "timestamp", "energy_kwh",
-                    "voltage_v", "current_a", "ml_anomaly",
-                    "combined_status"
-                ]
-            ],
-            "LATEST 100 ISOLATION FOREST DETECTION RESULTS"
-        )
-
-        st.caption(
-            f"Showing the latest {len(display_ml_alerts)} "
-            f"of {len(ml_alerts)} ML anomalies."
-        )
-
-    else:
-        st.success(
-            "No statistical outliers identified by ML."
-        )
-
-    st.caption(
-        "Isolation Forest identifies unusual patterns. An ML anomaly "
-        "is a statistical outlier, not proof of theft or equipment failure."
-    )
-    # ---------------- COMBINED INTELLIGENCE REPORT ----------------
-
-    section("🧠 COMBINED INTELLIGENCE REPORT")
-
-    combined_summary = (
-        df["combined_status"]
-        .value_counts()
-        .rename_axis("Detection Result")
-        .reset_index(name="Count")
-    )
-
-    show_table(
-        combined_summary,
-        "RULE-BASED + MACHINE LEARNING SUMMARY"
-    )
-
-    fig_combined = px.bar(
-        combined_summary,
-        x="Detection Result",
-        y="Count",
-        color="Detection Result",
-        text="Count",
-        title="Combined Detection Analysis"
-    )
-
-    fig_combined.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#E5EDF5")
-    )
-
-    st.plotly_chart(
-        fig_combined,
-        use_container_width=True
-    )
-
-
-
-
-if page == 'Analytics & Forecast':
-    # ---------------- ENERGY FORECASTING ----------------
-
-
-    section("🔮 ENERGY CONSUMPTION FORECASTING")
-
-    st.write(
-        "Estimate future energy consumption using recent electricity "
-        "usage patterns and a short-term linear regression model."
-    )
-
-    forecast_meters = sorted(
-        df["meter_id"].astype(str).unique().tolist()
-    )
-
-    forecast_meter = st.selectbox(
-        "Select meter for forecasting",
-        forecast_meters,
-        key="forecast_meter"
-    )
-
-    forecast_data = (
-        df[df["meter_id"].astype(str) == forecast_meter]
-        .sort_values("timestamp")
-        .copy()
-    )
-
-    forecast_data["energy_kwh"] = pd.to_numeric(
-        forecast_data["energy_kwh"], errors="coerce"
-    )
-
-    forecast_data = forecast_data.dropna(
-        subset=["timestamp", "energy_kwh"]
-    )
-
-    if len(forecast_data) >= 5:
-
-        try:
-            # Use recent readings instead of the entire history
-            recent_data = forecast_data.tail(60).copy()
-
-            recent_data["time_numeric"] = (
-                recent_data["timestamp"]
-                - recent_data["timestamp"].min()
-            ).dt.total_seconds()
-
-            recent_data = recent_data.drop_duplicates(
-                subset=["time_numeric"]
-            )
-
-            if len(recent_data) < 5:
-                st.info("More unique readings are required.")
-            else:
-                X = recent_data[["time_numeric"]].values
-                y = recent_data["energy_kwh"].values
-
-                forecast_model = LinearRegression()
-                forecast_model.fit(X, y)
-
-                last_time = float(
-                    recent_data["time_numeric"].max()
-                )
-
-                time_steps = (
-                    recent_data["time_numeric"]
-                    .diff()
-                    .dropna()
-                )
-
-                positive_steps = time_steps[
-                    time_steps > 0
-                ]
-
-                interval_seconds = (
-                    float(positive_steps.median())
-                    if not positive_steps.empty
-                    else 300.0
-                )
-
-                future_times = [
-                    last_time + interval_seconds * i
-                    for i in range(1, 7)
-                ]
-
-                future_predictions = forecast_model.predict(
-                    pd.DataFrame({
-                        "time_numeric": future_times
-                    }).values
-                )
-
-                # Prevent physically impossible negative predictions
-                future_predictions = [
-                    max(0.0, float(value))
-                    for value in future_predictions
-                ]
-
-                future_dates = [
-                    recent_data["timestamp"].max()
-                    + pd.to_timedelta(
-                        interval_seconds * i,
-                        unit="s"
-                    )
-                    for i in range(1, 7)
-                ]
-
-                historical_chart = recent_data[
-                    ["timestamp", "energy_kwh"]
-                ].copy()
-
-                historical_chart["Type"] = "Historical"
-
-                future_chart = pd.DataFrame({
-                    "timestamp": future_dates,
-                    "energy_kwh": future_predictions,
-                    "Type": "Forecast"
-                })
-
-                combined_forecast = pd.concat(
-                    [historical_chart, future_chart],
-                    ignore_index=True
-                )
-
-                fig_forecast = px.line(
-                    combined_forecast,
-                    x="timestamp",
-                    y="energy_kwh",
-                    color="Type",
-                    markers=True,
-                    title=f"Smart Energy Forecast - {forecast_meter}"
-                )
-
-                fig_forecast.update_layout(
-                    template="plotly_dark",
-                    paper_bgcolor="rgba(0,0,0,0)",
-                    plot_bgcolor="rgba(0,0,0,0)",
-                    font=dict(color="#E5EDF5"),
-                    xaxis_title="Time",
-                    yaxis_title="Energy Consumption (kWh)"
-                )
-
-                st.plotly_chart(
-                    fig_forecast,
-                    use_container_width=True
-                )
-
-                f1, f2, f3 = st.columns(3)
-
-                f1.metric(
-                    "NEXT ESTIMATED READING",
-                    f"{future_predictions[0]:.3f} kWh"
-                )
-
-                f2.metric(
-                    "SIXTH ESTIMATED READING",
-                    f"{future_predictions[-1]:.3f} kWh"
-                )
-
-                f3.metric(
-                    "RECENT AVERAGE",
-                    f"{recent_data['energy_kwh'].mean():.3f} kWh"
-                )
-
-                forecast_table = pd.DataFrame({
-                    "Forecast Time": future_dates,
-                    "Predicted Energy (kWh)": [
-                        round(value, 3)
-                        for value in future_predictions
-                    ]
-                })
-
-                show_table(
-                    forecast_table,
-                    "SIX-READING SMART FORECAST"
-                )
-
-        except Exception as exc:
-            st.warning(
-                f"Forecast could not be generated: {exc}"
-            )
-
-    else:
-        st.info(
-            "At least 5 readings are required for forecasting."
-        )
-
-    st.caption(
-        "Forecasts use recent historical trends. They are experimental "
-        "estimates based on simulated readings, not guaranteed predictions."
-    )
-
-
-
-
-
-if page == 'Reports & Downloads':
-    # ---------------- DOWNLOAD CENTRE ----------------
-
-    section("📥 REPORT DOWNLOAD CENTRE")
-
-    complete_report = df.copy()
-
-    anomaly_report = df[
-        df["status"] == "ABNORMAL"
-    ].copy()
-
-    ml_report = df[
-        df["ml_anomaly"] == True
-    ].copy()
-
-    combined_report = df[
-        df["combined_status"] != "NORMAL"
-    ].copy()
-
-    d1, d2 = st.columns(2)
-
-    with d1:
-        st.download_button(
-            "⬇️ DOWNLOAD ANOMALY REPORT",
-            data=anomaly_report.to_csv(
-                index=False
-            ).encode("utf-8"),
-            file_name="RAMA_GRID_Anomaly_Report.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-
-    with d2:
-        st.download_button(
-            "⬇️ DOWNLOAD COMPLETE REPORT",
-            data=complete_report.to_csv(
-                index=False
-            ).encode("utf-8"),
-            file_name="RAMA_GRID_Complete_Report.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-
-    d3, d4 = st.columns(2)
-
-    with d3:
-        st.download_button(
-            "⬇️ DOWNLOAD ML REPORT",
-            data=ml_report.to_csv(
-                index=False
-            ).encode("utf-8"),
-            file_name="RAMA_GRID_ML_Report.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-
-    with d4:
-        st.download_button(
-            "⬇️ DOWNLOAD COMBINED REPORT",
-            data=combined_report.to_csv(
-                index=False
-            ).encode("utf-8"),
-            file_name="RAMA_GRID_Combined_Report.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-
-
-    # ---------------- SYSTEM INFORMATION ----------------
-
-    section("ℹ️ SYSTEM INFORMATION")
-
-    s1, s2, s3 = st.columns(3)
-
-    s1.metric("DETECTION ENGINE", "RULE-BASED")
-    s2.metric("AI ENGINE", "ISOLATION FOREST")
-    s3.metric("FORECAST ENGINE", "LINEAR REGRESSION")
-
-    st.caption(
-        "RAMA GRID is a hackathon prototype using simulated electricity "
-        "readings. Risk scores and alerts are monitoring indicators, "
-        "not proof of theft, equipment damage or actual electricity loss."
-    )
-
-
-
-
-# ---------------- FOOTER ----------------
-
-st.markdown("""
-<div style="margin-top:48px;padding:22px 0 8px;border-top:1px solid rgba(190,170,230,.14);
-            display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;color:#A99FC0;font-size:12px;">
-  <span><b style="color:#F4EFFC;">RAMA GRID</b> &middot; Intelligent electricity monitoring</span>
-  <span>Live data &middot; Anomaly detection &middot; Machine learning</span>
-  <span>v6.0</span>
-</div>
-""", unsafe_allow_html=True)
+        md('<div class="section-h">Connect your own meters (CSV)</div>')
+        st.code("timestamp,meter_id,voltage,current,power_kw\n"
+                "2026-12-13 14:05:01,MTR-101,231.4,12.3,2.71\n"
+                "2026-12-13 14:05:01,MTR-102,229.8,17.9,3.90",
+                language="text")
+        st.caption("power_kw is optional - it is computed from voltage x current if missing. "
+                   "The file is re-read on every refresh, so anything that appends rows "
+                   "to it shows up automatically.")
+        if source == "Simulated meters" and st.button("Reset collected readings"):
+            st.session_state.data = pd.DataFrame(columns=COLUMNS)
+            do_rerun()
+
+# Fallback when streamlit-autorefresh isn't installed
+if live_on and not HAS_AUTOREFRESH:
+    time.sleep(interval)
+    do_rerun()
