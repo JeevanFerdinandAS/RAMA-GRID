@@ -7,6 +7,52 @@ import streamlit as st
 
 from sklearn.ensemble import IsolationForest
 from sklearn.linear_model import LinearRegression
+from math import gcd, cos, pi
+
+
+def ramanujan_sum(q, n):
+    """Return the classical integer Ramanujan sum c_q(n)."""
+    q = int(q)
+    n = int(n)
+    if q < 1:
+        raise ValueError("q must be a positive integer")
+    total = sum(
+        cos(2 * pi * k * n / q)
+        for k in range(1, q + 1)
+        if gcd(k, q) == 1
+    )
+    nearest = round(total)
+    return int(nearest) if abs(total - nearest) < 1e-9 else float(total)
+
+
+def ramanujan_pattern_analysis(energy_values):
+    """Compare a demeaned energy signal with Ramanujan-sum bases."""
+    values = np.asarray(energy_values, dtype=float)
+    values = values[np.isfinite(values)]
+    if len(values) < 8:
+        return pd.DataFrame()
+
+    signal = values - np.mean(values)
+    signal_norm = np.linalg.norm(signal)
+    if signal_norm < 1e-10:
+        return pd.DataFrame()
+
+    rows = []
+    for q in range(2, min(24, len(signal) // 2) + 1):
+        basis = np.asarray(
+            [ramanujan_sum(q, n) for n in range(len(signal))],
+            dtype=float
+        )
+        basis -= np.mean(basis)
+        basis_norm = np.linalg.norm(basis)
+        if basis_norm < 1e-10:
+            continue
+        score = abs(float(np.dot(signal, basis))) / (signal_norm * basis_norm)
+        rows.append({
+            "Candidate q (readings)": q,
+            "Pattern similarity (%)": round(score * 100, 2)
+        })
+    return pd.DataFrame(rows)
 
 px.defaults.color_discrete_sequence = ["#FFB547", "#8B5CF6", "#34D399", "#FB7185", "#60A5FA", "#F97316"]
 
@@ -237,6 +283,7 @@ PAGE_BG = {
     "Live Monitoring": (_svg_circuit, 21),
     "Anomaly Detection": (_svg_circuit, 33),
     "AI / ML Analysis": (_svg_layers, 5),
+    "Ramanujan Analysis": (_svg_layers, 29),
     "Meter Health": (_svg_mesh, 8),
     "Analytics & Forecast": (_svg_mesh, 17),
     "Reports & Downloads": (_svg_network, 42),
@@ -382,6 +429,7 @@ NAV_ICONS = {
     "Live Monitoring": "📡",
     "Anomaly Detection": "🚨",
     "AI / ML Analysis": "🧠",
+    "Ramanujan Analysis": "➗",
     "Meter Health": "🩺",
     "Analytics & Forecast": "📈",
     "Reports & Downloads": "📥",
@@ -1990,6 +2038,127 @@ if page == 'Reports & Downloads':
     )
 
 
+
+
+# ---------------- RAMANUJAN SUM ANALYSIS ----------------
+
+if page == "Ramanujan Analysis":
+    section("➗ RAMANUJAN SUMS — ELECTRICITY PATTERN ANALYSIS")
+    st.info(
+        "Ramanujan Sums are periodic mathematical functions. RAMA GRID "
+        "uses them to examine recurring patterns in electricity readings. "
+        "This is a complementary pattern-analysis tool, not a standalone "
+        "electricity-theft or fault detector."
+    )
+
+    st.latex(
+        r"c_q(n)=\sum_{\substack{1\leq k\leq q\\ \\gcd(k,q)=1}}"
+        r"\cos\left(\frac{2\pi kn}{q}\right)"
+    )
+    st.write(
+        "**Beginner explanation:** For a chosen q and n, the formula "
+        "adds cosine values for integers k that share no common factor "
+        "with q other than 1. The resulting sequence repeats every q "
+        "samples and can be compared with electricity-use patterns."
+    )
+
+    section("1. RAMANUJAN SUM CALCULATOR")
+    calc_q, calc_n = st.columns(2)
+    with calc_q:
+        q_value = st.number_input(
+            "Enter q", min_value=1, max_value=100, value=5, step=1,
+            key="rama_sum_q"
+        )
+    with calc_n:
+        n_value = st.number_input(
+            "Enter n", min_value=0, max_value=10000, value=2, step=1,
+            key="rama_sum_n"
+        )
+    st.metric("RAMANUJAN SUM  c_q(n)", f"{ramanujan_sum(q_value, n_value):.4f}")
+
+    section("2. ELECTRICITY PERIODICITY ANALYSIS")
+    # Analyse one meter at a time, even when the sidebar is set to All Meters.
+    if selected_meter == "All Meters":
+        meter_choices = sorted(region_df["meter_id"].astype(str).unique().tolist())
+        analysis_meter = st.selectbox(
+            "Select a meter for Ramanujan analysis", meter_choices,
+            key="rama_analysis_meter"
+        ) if meter_choices else None
+    else:
+        analysis_meter = selected_meter
+        st.caption(f"Selected meter: {analysis_meter}")
+
+    if analysis_meter is None:
+        st.warning("No meters are available for analysis under the current filters.")
+    else:
+        meter_signal = (
+            region_df[region_df["meter_id"].astype(str) == str(analysis_meter)]
+            .sort_values("timestamp")
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .tail(500)
+            .copy()
+        )
+        if len(meter_signal) < 8:
+            st.warning("At least 8 readings are required. Generate or load more readings and try again.")
+        else:
+            energy_values = meter_signal["energy_kwh"].to_numpy(dtype=float)
+            pattern_results = ramanujan_pattern_analysis(energy_values)
+            if pattern_results.empty:
+                st.info("The selected energy readings have too little variation for a useful comparison.")
+            else:
+                best = pattern_results.sort_values(
+                    "Pattern similarity (%)", ascending=False
+                ).iloc[0]
+                m1, m2, m3 = st.columns(3)
+                m1.metric("READINGS ANALYSED", len(energy_values))
+                m2.metric("BEST CANDIDATE q", int(best["Candidate q (readings)"]))
+                m3.metric("PATTERN SIMILARITY", f"{best['Pattern similarity (%)']:.2f}%")
+
+                section("RAMANUJAN PATTERN SIMILARITY")
+                ram_fig = px.bar(
+                    pattern_results, x="Candidate q (readings)",
+                    y="Pattern similarity (%)",
+                    color="Pattern similarity (%)",
+                    color_continuous_scale=["#8B5CF6", "#FFB547"],
+                    title="Energy signal similarity to Ramanujan-sum bases"
+                )
+                ram_fig.update_layout(
+                    template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    font=dict(color="#E5EDF5"), height=400
+                )
+                st.plotly_chart(ram_fig, use_container_width=True)
+
+                section("ENERGY READINGS USED")
+                energy_fig = px.line(
+                    meter_signal, x="timestamp", y="energy_kwh",
+                    markers=True, title=f"Energy signal — {analysis_meter}"
+                )
+                energy_fig.update_layout(
+                    template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    font=dict(color="#E5EDF5"), height=340
+                )
+                st.plotly_chart(energy_fig, use_container_width=True)
+                show_table(
+                    pattern_results.sort_values("Pattern similarity (%)", ascending=False),
+                    "CANDIDATE PERIOD RESULTS"
+                )
+
+                section("3. COMPARISON WITH EXISTING DETECTION")
+                latest = meter_signal.sort_values("timestamp").iloc[-1]
+                c1, c2, c3 = st.columns(3)
+                c1.metric("RULE-BASED STATUS", str(latest.get("status", "N/A")))
+                ml_value = latest.get("ml_anomaly", False)
+                c2.metric("ISOLATION FOREST", "ANOMALY" if bool(ml_value) else "NORMAL")
+                c3.metric("RAMANUJAN CANDIDATE", f"q = {int(best['Candidate q (readings)'])}")
+                st.caption(
+                    "The similarity score is a normalized mathematical comparison, "
+                    "not an anomaly probability or accuracy score. q is measured in "
+                    "number of readings, not minutes or hours. Interpreting it as "
+                    "clock time requires evenly spaced readings. Rule-based and "
+                    "Isolation Forest alerts remain separate indicators."
+                )
 
 
 # ---------------- FOOTER ----------------
