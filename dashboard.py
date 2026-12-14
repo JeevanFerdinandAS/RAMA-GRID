@@ -378,6 +378,7 @@ except ImportError:
 
 NAV_ICONS = {
     "Overview": "🏠",
+    "Tamil Nadu Grid": "🗺️",
     "Live Monitoring": "📡",
     "Anomaly Detection": "🚨",
     "AI / ML Analysis": "🧠",
@@ -530,6 +531,68 @@ def load_readings():
 
 raw_df, live_count = load_readings()
 
+# ---------------- TAMIL NADU MODEL GRID ----------------
+# Demonstration network: 38 districts x 1 model transformer x 5 model meters.
+# These are synthetic readings, not official utility or physical-meter data.
+TN_DISTRICTS = [
+    ("Ariyalur", "ARI"), ("Chengalpattu", "CGL"), ("Chennai", "CHN"),
+    ("Coimbatore", "CBE"), ("Cuddalore", "CDL"), ("Dharmapuri", "DPI"),
+    ("Dindigul", "DGL"), ("Erode", "ERD"), ("Kallakurichi", "KCK"),
+    ("Kancheepuram", "KPM"), ("Kanniyakumari", "KKI"), ("Karur", "KRR"),
+    ("Krishnagiri", "KGI"), ("Madurai", "MDU"), ("Mayiladuthurai", "MYD"),
+    ("Nagapattinam", "NGP"), ("Namakkal", "NMK"), ("Nilgiris", "NIL"),
+    ("Perambalur", "PBL"), ("Pudukkottai", "PDK"), ("Ramanathapuram", "RMD"),
+    ("Ranipet", "RPT"), ("Salem", "SLM"), ("Sivaganga", "SVG"),
+    ("Tenkasi", "TSI"), ("Thanjavur", "TNJ"), ("Theni", "THN"),
+    ("Thoothukudi", "TUT"), ("Tiruchirappalli", "TRY"), ("Tirunelveli", "TNV"),
+    ("Tirupathur", "TPR"), ("Tiruppur", "TPR2"), ("Tiruvallur", "TVL"),
+    ("Tiruvannamalai", "TVM"), ("Tiruvarur", "TVR"), ("Vellore", "VLR"),
+    ("Viluppuram", "VPM"), ("Virudhunagar", "VNR")
+]
+
+MODEL_METER_META = {}
+MODEL_TRANSFORMERS = []
+for district_name, district_code in TN_DISTRICTS:
+    transformer_id = f"TN-{district_code}-TX-001"
+    MODEL_TRANSFORMERS.append({
+        "district": district_name, "transformer_id": transformer_id,
+        "transformer_capacity_kva": 250
+    })
+    for meter_number in range(1, 6):
+        meter_id = f"{transformer_id}-M{meter_number:03d}"
+        MODEL_METER_META[meter_id] = {
+            "district": district_name, "transformer_id": transformer_id,
+            "transformer_capacity_kva": 250, "network_type": "TN model network"
+        }
+
+if "rama_model_seeded" not in st.session_state:
+    rng_seed = np.random.default_rng(20261214)
+    seed_rows = []
+    seed_now = pd.Timestamp.now().floor("10s")
+    for meter_id, meta in MODEL_METER_META.items():
+        base_energy = float(rng_seed.uniform(0.35, 1.65))
+        district_code = meta["transformer_id"].split("-")[1]
+        # A few meters are intentionally kept abnormal to demonstrate persistence.
+        persistent_demo = meter_id.endswith("M005") and (sum(ord(ch) for ch in district_code) % 4 == 0)
+        for step in range(6, 0, -1):
+            energy = base_energy * float(rng_seed.uniform(0.82, 1.18))
+            voltage = float(rng_seed.normal(230, 3.5))
+            current = float(rng_seed.uniform(1.5, 11.5))
+            if persistent_demo:
+                current = 18.0 + float(rng_seed.uniform(0.2, 1.2))
+            seed_rows.append({
+                "meter_id": meter_id,
+                "timestamp": seed_now - pd.Timedelta(seconds=step * 10),
+                "energy_kwh": energy, "voltage_v": voltage,
+                "current_a": current, "data_source": "TN_model_simulated_seed"
+            })
+    st.session_state.rama_model_seeded = True
+    st.session_state.rama_model_seed_rows = pd.DataFrame(seed_rows)
+
+model_seed_rows = st.session_state.rama_model_seed_rows.copy()
+if not model_seed_rows.empty:
+    raw_df = pd.concat([raw_df, model_seed_rows], ignore_index=True)
+
 if raw_df.empty:
     st.error(
         "No valid readings found. Please check the data folder "
@@ -551,7 +614,7 @@ now_seconds = time.time()
 if now_seconds - st.session_state.rama_last_generated >= 10:
     rng = np.random.default_rng()
     new_rows = []
-    meter_ids = sorted(raw_df["meter_id"].dropna().astype(str).unique())
+    meter_ids = sorted(set(raw_df["meter_id"].dropna().astype(str).unique()) | set(MODEL_METER_META))
 
     for meter_id in meter_ids:
         meter_history = raw_df.loc[
@@ -564,8 +627,14 @@ if now_seconds - st.session_state.rama_last_generated >= 10:
         voltage = float(rng.normal(230, 4))
         current = float(rng.uniform(1.0, 12.0))
 
-        # Occasionally create a clearly labelled synthetic anomaly for the demo.
-        if rng.random() < 0.08:
+        # Persistent demo cases stay abnormal across refreshes so the watchlist can be demonstrated.
+        meta = MODEL_METER_META.get(meter_id, {})
+        district_code = meta.get("transformer_id", "").split("-")[1] if meta else ""
+        persistent_demo = bool(meta) and meter_id.endswith("M005") and (sum(ord(ch) for ch in district_code) % 4 == 0)
+        if persistent_demo:
+            current = float(rng.uniform(17.5, 20.5))
+        # Occasionally create an additional synthetic anomaly for the demo.
+        elif rng.random() < 0.08:
             anomaly_kind = rng.choice(["energy", "voltage", "current"])
             if anomaly_kind == "energy":
                 energy = float(baseline * rng.uniform(3.2, 4.0))
@@ -741,6 +810,16 @@ full_df["combined_status"] = np.select(
     default="NORMAL"
 )
 
+# Attach district and transformer labels to model meters; legacy CSV meters remain visible as unassigned.
+full_df["district"] = full_df["meter_id"].map(lambda value: MODEL_METER_META.get(str(value), {}).get("district", "Unassigned / Existing CSV"))
+full_df["transformer_id"] = full_df["meter_id"].map(lambda value: MODEL_METER_META.get(str(value), {}).get("transformer_id", "Existing meter / not mapped"))
+full_df["transformer_capacity_kva"] = full_df["meter_id"].map(lambda value: MODEL_METER_META.get(str(value), {}).get("transformer_capacity_kva", np.nan))
+full_df = full_df.sort_values(["meter_id", "timestamp"]).reset_index(drop=True)
+normal_break = full_df["status"].ne("ABNORMAL").groupby(full_df["meter_id"]).cumsum()
+full_df["abnormal_streak"] = full_df.groupby(["meter_id", normal_break]).cumcount() + 1
+full_df.loc[full_df["status"].ne("ABNORMAL"), "abnormal_streak"] = 0
+full_df["inspection_watch"] = full_df["abnormal_streak"] >= 3
+
 # ---------------- ALERT EXPLANATIONS ----------------
 
 def explain_alert(row):
@@ -796,23 +875,27 @@ full_df["recommendation"] = [
 
 # ---------------- METER FILTER ----------------
 
-meter_options = ["All Meters"] + sorted(
-    full_df["meter_id"].unique().tolist()
-)
-
 st.sidebar.divider()
+st.sidebar.markdown("### Tamil Nadu region filter")
+district_options = ["All Districts"] + [name for name, _ in TN_DISTRICTS] + ["Unassigned / Existing CSV"]
+selected_district = st.sidebar.selectbox("Select district", district_options)
+region_df = full_df.copy() if selected_district == "All Districts" else full_df[full_df["district"] == selected_district].copy()
+transformer_options = ["All Transformers"] + sorted(region_df["transformer_id"].dropna().astype(str).unique().tolist())
+selected_transformer = st.sidebar.selectbox("Select transformer", transformer_options)
+if selected_transformer != "All Transformers":
+    region_df = region_df[region_df["transformer_id"] == selected_transformer].copy()
+
 st.sidebar.markdown("### Meter filter")
+meter_options = ["All Meters"] + sorted(region_df["meter_id"].unique().tolist())
 selected_meter = st.sidebar.selectbox(
     "Select electricity meter",
     meter_options
 )
 
 if selected_meter == "All Meters":
-    df = full_df.copy()
+    df = region_df.copy()
 else:
-    df = full_df[
-        full_df["meter_id"] == selected_meter
-    ].copy()
+    df = region_df[region_df["meter_id"] == selected_meter].copy()
 
 if df.empty:
     st.warning("No readings available for this meter.")
@@ -854,6 +937,50 @@ for alert in new_alerts.itertuples(index=False):
             f"{alert.meter_id}: {alert.anomaly_reason}",
             icon="🚨"
         )
+if page == "Tamil Nadu Grid":
+    section("🗺️ TAMIL NADU MODEL GRID")
+    st.info("DEMO MODEL ONLY: 38 districts, 38 model transformers and 190 model meters. Readings are simulated for demonstration; this is not a live TANGEDCO feed or a connection to physical meters.")
+    latest_grid = full_df.sort_values("timestamp").groupby("meter_id", as_index=False).tail(1)
+    model_latest = latest_grid[latest_grid["transformer_id"].astype(str).str.startswith("TN-")].copy()
+    watch_latest = model_latest[model_latest["inspection_watch"]].copy()
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("DISTRICTS MODELLED", len(TN_DISTRICTS))
+    g2.metric("MODEL TRANSFORMERS", len(MODEL_TRANSFORMERS))
+    g3.metric("MODEL METERS", len(MODEL_METER_META))
+    g4.metric("METERS ON INSPECTION WATCH", int(watch_latest["meter_id"].nunique()))
+
+    district_summary = (model_latest.groupby("district", as_index=False)
+        .agg(meters=("meter_id", "nunique"), abnormal_meters=("status", lambda x: int((x == "ABNORMAL").sum())),
+             watchlist_meters=("inspection_watch", "sum"), avg_voltage_v=("voltage_v", "mean"), avg_energy_kwh=("energy_kwh", "mean")))
+    district_summary["normal_meters"] = district_summary["meters"] - district_summary["abnormal_meters"]
+    district_summary = district_summary.sort_values(["abnormal_meters", "district"], ascending=[False, True])
+    section("DISTRICT-WISE METER STATUS")
+    district_fig = px.bar(district_summary.sort_values("district"), x="district", y=["normal_meters", "abnormal_meters"],
+                          barmode="stack", title="Latest model meter status by district",
+                          labels={"value": "Meters", "district": "District", "variable": "Status"},
+                          color_discrete_map={"normal_meters": "#34D399", "abnormal_meters": "#F87171"})
+    district_fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                               font=dict(color="#E5EDF5"), height=430, xaxis_tickangle=-45)
+    st.plotly_chart(district_fig, use_container_width=True)
+    show_table(district_summary.rename(columns={"district":"District", "meters":"Meters", "abnormal_meters":"Abnormal now",
+        "watchlist_meters":"Inspection watch", "normal_meters":"Normal now", "avg_voltage_v":"Average voltage (V)",
+        "avg_energy_kwh":"Average energy (kWh)"}), "DISTRICT SUMMARY")
+
+    section("TRANSFORMER STATUS")
+    transformer_summary = (model_latest.groupby(["district", "transformer_id", "transformer_capacity_kva"], as_index=False)
+        .agg(connected_meters=("meter_id", "nunique"), abnormal_meters=("status", lambda x: int((x == "ABNORMAL").sum())),
+             inspection_watch=("inspection_watch", "sum"), latest_reading=("timestamp", "max")))
+    show_table(transformer_summary.sort_values(["abnormal_meters", "district"], ascending=[False, True]), "MODEL TRANSFORMERS")
+
+    section("PERSISTENT ABNORMALITY — INSPECTION WATCHLIST")
+    if watch_latest.empty:
+        st.success("No model meters currently meet the 3-consecutive-reading watch threshold.")
+    else:
+        watch_cols = ["district", "transformer_id", "meter_id", "timestamp", "abnormal_streak", "energy_kwh", "voltage_v", "current_a", "anomaly_reason"]
+        show_table(watch_latest[watch_cols].sort_values(["abnormal_streak", "district"], ascending=[False, True]), "METERS WITH 3+ CONSECUTIVE ABNORMAL READINGS")
+    st.caption("Inspection watch means the model has detected at least 3 consecutive abnormal readings. It is an inspection priority only—not proof of theft, damage, or a confirmed fault. Existing CSV meters remain available under the 'Unassigned / Existing CSV' district filter.")
+
+
 if page == 'Overview':
     # ---------------- SYSTEM OVERVIEW ----------------
 
