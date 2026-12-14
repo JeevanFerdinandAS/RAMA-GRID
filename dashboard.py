@@ -128,6 +128,7 @@ table.rg tbody tr:hover { background:rgba(255,181,71,.07); }
 
 
 import random
+import time
 import urllib.parse
 from functools import lru_cache
 
@@ -428,8 +429,9 @@ with st.sidebar.expander("⚙️  Detection settings", expanded=True):
 
 with st.sidebar.expander("📡  System information", expanded=False):
     st.write("Refresh interval: 10 seconds")
-    st.write("Data mode: bundled simulated readings")
-    st.write("On public hosting, refresh does not generate new readings.")
+    st.write("Data mode: session-generated simulated readings")
+    st.write("New demo readings are generated every 10 seconds per visitor session.")
+    st.write("Session readings reset when the session or app restarts.")
     st.write("Detection: Rules + Isolation Forest")
     st.write("Forecast: Linear Regression")
 
@@ -534,6 +536,69 @@ if raw_df.empty:
         "and CSV files."
     )
     st.stop()
+
+
+# ---------------- HOSTED DEMO SIMULATOR ----------------
+# Each visitor session generates its own demo readings.
+# This does not connect to a physical meter or share data between visitors.
+if "rama_session_readings" not in st.session_state:
+    st.session_state.rama_session_readings = pd.DataFrame(
+        columns=REQUIRED_COLUMNS + ["data_source"]
+    )
+    st.session_state.rama_last_generated = 0.0
+
+now_seconds = time.time()
+if now_seconds - st.session_state.rama_last_generated >= 10:
+    rng = np.random.default_rng()
+    new_rows = []
+    meter_ids = sorted(raw_df["meter_id"].dropna().astype(str).unique())
+
+    for meter_id in meter_ids:
+        meter_history = raw_df.loc[
+            raw_df["meter_id"].astype(str) == meter_id, "energy_kwh"
+        ]
+        baseline = float(meter_history.median()) if not meter_history.empty else 1.0
+        baseline = max(baseline, 0.1)
+
+        energy = float(baseline * rng.uniform(0.75, 1.25))
+        voltage = float(rng.normal(230, 4))
+        current = float(rng.uniform(1.0, 12.0))
+
+        # Occasionally create a clearly labelled synthetic anomaly for the demo.
+        if rng.random() < 0.08:
+            anomaly_kind = rng.choice(["energy", "voltage", "current"])
+            if anomaly_kind == "energy":
+                energy = float(baseline * rng.uniform(3.2, 4.0))
+            elif anomaly_kind == "voltage":
+                voltage = float(rng.choice([rng.uniform(185, 198), rng.uniform(252, 265)]))
+            else:
+                current = float(rng.uniform(16, 22))
+
+        new_rows.append({
+            "meter_id": meter_id,
+            "timestamp": pd.Timestamp.now().floor("s"),
+            "energy_kwh": energy,
+            "voltage_v": voltage,
+            "current_a": current,
+            "data_source": "session_generated_demo"
+        })
+
+    if new_rows:
+        generated_batch = pd.DataFrame(new_rows)
+        st.session_state.rama_session_readings = pd.concat(
+            [st.session_state.rama_session_readings, generated_batch],
+            ignore_index=True
+        ).tail(5000)
+
+    st.session_state.rama_last_generated = now_seconds
+
+session_readings = st.session_state.rama_session_readings.copy()
+if not session_readings.empty:
+    raw_df = pd.concat([raw_df, session_readings], ignore_index=True)
+    raw_df = raw_df.drop_duplicates(
+        subset=["meter_id", "timestamp", "energy_kwh", "voltage_v", "current_a"],
+        keep="last"
+    ).sort_values("timestamp").reset_index(drop=True)
 
 
 # ---------------- DATA DIAGNOSTICS ----------------
@@ -824,13 +889,138 @@ if page == 'Overview':
 
 
 if page == 'Live Monitoring':
-    # ---------------- LIVE DATA CONNECTION ----------------
+    # ---------------- LIVE MONITORING DASHBOARD ----------------
 
-    section("📡 SIMULATED MONITORING DATA")
+    section("📡 LIVE ELECTRICITY MONITORING")
 
-    st.info("This public demo uses the simulated readings bundled with the project. It is not connected to a physical electricity meter or to your laptop.")
-    st.write("Data source: data/live_readings.csv")
-    st.write("The page refreshes every 10 seconds. New readings appear only when a hosted data source is connected.")
+    st.info(
+        "This public demo adds newly generated simulated readings every 10 seconds "
+        "for this visitor session. It is not connected to a physical electricity "
+        "meter or to the simulator running on your laptop. Session-generated "
+        "readings are not shared between visitors and may reset when the session restarts."
+    )
+
+    latest_live = df.sort_values("timestamp", ascending=False).copy()
+    latest_row = latest_live.iloc[0]
+    abnormal_live = int((df["status"] == "ABNORMAL").sum())
+    normal_live = int((df["status"] == "NORMAL").sum())
+
+    lm1, lm2, lm3, lm4 = st.columns(4)
+    lm1.metric("TOTAL READINGS", f"{len(df):,}")
+    lm2.metric("NORMAL READINGS", f"{normal_live:,}")
+    lm3.metric("ABNORMAL READINGS", f"{abnormal_live:,}")
+    lm4.metric("LATEST METER", str(latest_row["meter_id"]))
+
+    st.caption(
+        f"Latest reading: {latest_row['timestamp']} | "
+        f"Energy: {latest_row['energy_kwh']:.2f} kWh | "
+        f"Voltage: {latest_row['voltage_v']:.2f} V | "
+        f"Current: {latest_row['current_a']:.2f} A"
+    )
+
+    # Keep charts responsive by plotting at most the latest 500 readings.
+    chart_data = (
+        df.sort_values("timestamp", ascending=True)
+        .tail(500)
+        .copy()
+    )
+
+    section("⚡ ENERGY CONSUMPTION TREND")
+    energy_fig = px.line(
+        chart_data,
+        x="timestamp",
+        y="energy_kwh",
+        color="meter_id",
+        markers=True,
+        title="Recent Electricity Consumption",
+        labels={
+            "timestamp": "Time",
+            "energy_kwh": "Energy (kWh)",
+            "meter_id": "Meter"
+        }
+    )
+    energy_fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#E5EDF5"),
+        height=420,
+        hovermode="x unified"
+    )
+    st.plotly_chart(energy_fig, use_container_width=True)
+
+    voltage_col, current_col = st.columns(2)
+
+    with voltage_col:
+        section("🔌 VOLTAGE MONITORING")
+        voltage_fig = px.line(
+            chart_data,
+            x="timestamp",
+            y="voltage_v",
+            color="meter_id",
+            title="Voltage Over Time",
+            labels={"timestamp": "Time", "voltage_v": "Voltage (V)"}
+        )
+        voltage_fig.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#E5EDF5"),
+            height=350
+        )
+        st.plotly_chart(voltage_fig, use_container_width=True)
+
+    with current_col:
+        section("🔋 CURRENT MONITORING")
+        current_fig = px.line(
+            chart_data,
+            x="timestamp",
+            y="current_a",
+            color="meter_id",
+            title="Current Over Time",
+            labels={"timestamp": "Time", "current_a": "Current (A)"}
+        )
+        current_fig.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#E5EDF5"),
+            height=350
+        )
+        st.plotly_chart(current_fig, use_container_width=True)
+
+    # Show the latest 50 rows so the page remains quick to load.
+    section("📟 LATEST ELECTRICITY READINGS")
+    latest_table = latest_live.head(50)[
+        [
+            "meter_id", "timestamp", "energy_kwh", "voltage_v",
+            "current_a", "status", "severity", "anomaly_reason"
+        ]
+    ]
+    show_table(latest_table, "LATEST 50 METER READINGS")
+
+    section("🚨 LATEST ABNORMAL READINGS")
+    latest_abnormal = latest_live[
+        latest_live["status"] == "ABNORMAL"
+    ].head(20)
+    if latest_abnormal.empty:
+        st.success("No abnormal readings in the selected data.")
+    else:
+        show_table(
+            latest_abnormal[
+                [
+                    "meter_id", "timestamp", "energy_kwh", "voltage_v",
+                    "current_a", "severity", "anomaly_reason"
+                ]
+            ],
+            "LATEST 20 ANOMALY ALERTS"
+        )
+
+    st.caption(
+        f"Bundled/local CSV live-file rows: {live_count:,} | "
+        f"New readings generated in this session: {len(session_readings):,}. "
+        "Synthetic readings are generated at 10-second intervals for this session only."
+    )
 
 
 if page == 'Overview':
