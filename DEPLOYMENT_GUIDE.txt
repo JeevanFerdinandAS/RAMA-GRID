@@ -1,0 +1,21 @@
+RAMA GRID - PUBLIC WEBSITE DEPLOYMENT
+
+ENTRYPOINT TO DEPLOY: dashboard.py
+DO NOT select app.py for this first deployment. dashboard.py is the version intended for this public demo.
+
+1. Upload the contents of this folder to your GitHub repository. Make sure the data folder is included, especially data/live_readings.csv.
+2. Open https://share.streamlit.io/ and sign in with GitHub.
+3. Click Create app.
+4. Select your GitHub repository.
+5. Select branch master (or the branch that contains these files).
+6. Set Main file path to dashboard.py.
+7. Optionally choose a custom app URL, then click Deploy.
+8. Wait for the build to finish and open the generated .streamlit.app link.
+
+If deployment fails, open the app's Manage app / Logs view and share the complete error text.
+
+DATA LIMITATION
+The hosted app starts with the included simulated CSV snapshot. Auto-refresh redraws the dashboard; it does not create new readings. live_simulator.py runs on your laptop only. A hosted database/API is required for true cloud-live readings.
+
+SECURITY
+Do not upload passwords, API keys, .env files, or Streamlit secrets.

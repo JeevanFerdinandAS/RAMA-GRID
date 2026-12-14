@@ -1,6 +1,7 @@
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 venv/
-data/live_readings.csv
+.env
+.streamlit/secrets.toml
 data/live_readings_backup.csv

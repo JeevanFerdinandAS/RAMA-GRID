@@ -358,9 +358,9 @@ st.markdown("""
 <div class="topbar">
   <div>
     <h1>RAMA GRID</h1>
-    <p>Intelligent electricity monitoring: live telemetry, AI anomaly detection and grid insights</p>
+    <p>Intelligent electricity monitoring: simulated telemetry, AI anomaly detection and grid insights</p>
   </div>
-  <div class="live-pill"><span class="live-dot"></span>Live &middot; refreshes every 10 s</div>
+  <div class="live-pill"><span class="live-dot"></span>Demo data &middot; refreshes every 10 s</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -428,6 +428,8 @@ with st.sidebar.expander("⚙️  Detection settings", expanded=True):
 
 with st.sidebar.expander("📡  System information", expanded=False):
     st.write("Refresh interval: 10 seconds")
+    st.write("Data mode: bundled simulated readings")
+    st.write("On public hosting, refresh does not generate new readings.")
     st.write("Detection: Rules + Isolation Forest")
     st.write("Forecast: Linear Regression")
 
@@ -811,7 +813,7 @@ if page == 'Overview':
     c5.metric("CRITICAL ALERTS", critical_count)
     c6.metric("HIGH ALERTS", high_count)
     c7.metric("ML ANOMALIES", int(df["ml_anomaly"].sum()))
-    c8.metric("LIVE CSV READINGS", live_count)
+    c8.metric("SIMULATED CSV READINGS", live_count)
 
     st.caption(
         f"Latest reading timestamp: {df['timestamp'].max()}"
@@ -824,11 +826,11 @@ if page == 'Overview':
 if page == 'Live Monitoring':
     # ---------------- LIVE DATA CONNECTION ----------------
 
-    section("📡 LIVE DATA CONNECTION")
+    section("📡 SIMULATED MONITORING DATA")
 
-    st.success("🟢 LIVE DATA CONNECTION: ONLINE")
-    st.write("RAMA GRID monitoring system is active.")
-    st.write("Connection Status: ONLINE")
+    st.info("This public demo uses the simulated readings bundled with the project. It is not connected to a physical electricity meter or to your laptop.")
+    st.write("Data source: data/live_readings.csv")
+    st.write("The page refreshes every 10 seconds. New readings appear only when a hosted data source is connected.")
 
 
 if page == 'Overview':
@@ -1679,7 +1681,7 @@ st.markdown("""
 <div style="margin-top:48px;padding:22px 0 8px;border-top:1px solid rgba(190,170,230,.14);
             display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;color:#A99FC0;font-size:12px;">
   <span><b style="color:#F4EFFC;">RAMA GRID</b> &middot; Intelligent electricity monitoring</span>
-  <span>Live data &middot; Anomaly detection &middot; Machine learning</span>
+  <span>Simulated data &middot; Anomaly detection &middot; Machine learning</span>
   <span>v6.0</span>
 </div>
 """, unsafe_allow_html=True)
